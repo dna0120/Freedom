@@ -5,8 +5,8 @@
 #   - VLESS + REALITY: Vision / XHTTP / gRPC
 #   - Optional CDN front: XHTTP+TLS / gRPC+TLS (domain + cert, Cloudflare-friendly)
 # Author: @dna0120
-# Version: 5.21.2
-# Date: 2026-08-14
+# Version: 5.22.0
+# Date: 2026-11-29
 # Repository: https://github.com/dna0120/Freedom
 # ==============================================================================
 
@@ -17,7 +17,8 @@ XRAY_CONF_JSON="${XRAY_CONF_JSON:-/usr/local/etc/xray/config.json}"
 XRAY_BIN="${XRAY_BIN:-/usr/local/bin/xray}"
 XRAY_CERT_DIR="${XRAY_CERT_DIR:-$XRAY_DIR/certs}"
 XRAY_SNI_CANDIDATES_FILE="${XRAY_SNI_CANDIDATES_FILE:-$XRAY_DIR/sni_candidates.txt}"
-XRAY_COMMON_VERSION="5.21.2"
+XRAY_API_PORT="${XRAY_API_PORT:-10085}"
+XRAY_COMMON_VERSION="5.22.0"
 
 _XRAY_TEMP_FILES=()
 _XRAY_TEMP_REGISTRY="${XRAY_DIR}/.xray_temp_registry.$$"
@@ -621,6 +622,7 @@ export XRAY_SHORT_ID='${XRAY_SHORT_ID}'
 export XRAY_XHTTP_PATH='${XRAY_XHTTP_PATH}'
 export XRAY_GRPC_SERVICE='${XRAY_GRPC_SERVICE}'
 export XRAY_ENDPOINT='${XRAY_ENDPOINT:-}'
+export XRAY_API_PORT=${XRAY_API_PORT:-10085}
 EOF
     chmod 600 "$tmp"
     mv -f "$tmp" "$XRAY_CONFIG_FILE"
@@ -637,6 +639,7 @@ xray_load_config() {
     : "${XRAY_DEST:=}" "${XRAY_SNI:=}"
     : "${XRAY_PRIVATE_KEY:=}" "${XRAY_PUBLIC_KEY:=}" "${XRAY_SHORT_ID:=}"
     : "${XRAY_XHTTP_PATH:=}" "${XRAY_GRPC_SERVICE:=}" "${XRAY_ENDPOINT:=}"
+    : "${XRAY_API_PORT:=10085}"
 }
 
 xray_clients_json_array() {
@@ -734,10 +737,12 @@ xray_render_server_config() {
     xray_ensure_dirs || return 1
     local vision_clients xhttp_clients grpc_clients
     local cdn_xhttp_clients cdn_grpc_clients cdn_grpc_port routing_block=""
-    local dest sni tmp cdn_block=""
+    local dest sni tmp cdn_block="" api_port
     dest="${XRAY_DEST}"
     [[ "$dest" == *:* ]] || dest="${dest}:443"
     sni="${XRAY_SNI:-${XRAY_DEST%%:*}}"
+    api_port="${XRAY_API_PORT:-10085}"
+    [[ "$api_port" =~ ^[1-9][0-9]{0,4}$ ]] && (( api_port <= 65535 )) || api_port=10085
     vision_clients="$(xray_clients_json_array_for vision reality)"
     xhttp_clients="$(xray_clients_json_array_for xhttp reality)"
     grpc_clients="$(xray_clients_json_array_for grpc reality)"
@@ -814,6 +819,25 @@ CDN
 {
   "log": {
     "loglevel": "warning"
+  },
+  "stats": {},
+  "api": {
+    "tag": "api",
+    "listen": "127.0.0.1:${api_port}",
+    "services": ["StatsService"]
+  },
+  "policy": {
+    "levels": {
+      "0": {
+        "statsUserUplink": true,
+        "statsUserDownlink": true,
+        "statsUserOnline": true
+      }
+    },
+    "system": {
+      "statsInboundUplink": true,
+      "statsInboundDownlink": true
+    }
   },
   "inbounds": [
     {
@@ -1262,15 +1286,304 @@ xray_maybe_close_ufw() {
     fi
 }
 
+_xray_status_metrics() {
+    local api_port="${XRAY_API_PORT:-10085}"
+    local api_active=0
+    local clients_list stats_json="" journal_log="" ss_estab=""
+    local name proto uuid online_json iplist_json
+    local online_tmp iplist_tmp
+
+    clients_list="$(xray_list_clients)"
+
+    if systemctl is-active --quiet xray 2>/dev/null && command -v ss >/dev/null 2>&1; then
+        if ss -lnt 2>/dev/null | grep -qE "127\.0\.0\.1:${api_port}[[:space:]]"; then
+            api_active=1
+        fi
+    fi
+
+    if [[ "$api_active" -eq 1 && -x "$XRAY_BIN" ]]; then
+        stats_json="$("$XRAY_BIN" api statsquery -s "127.0.0.1:${api_port}" -t 2 -pattern "" 2>/dev/null || true)"
+    fi
+
+    if command -v ss >/dev/null 2>&1 && [[ -n "${XRAY_VISION_PORT:-}" ]]; then
+        local port_regex=":(${XRAY_VISION_PORT}"
+        [[ -n "${XRAY_XHTTP_PORT:-}" ]] && port_regex+="|${XRAY_XHTTP_PORT}"
+        [[ -n "${XRAY_GRPC_PORT:-}" ]] && port_regex+="|${XRAY_GRPC_PORT}"
+        if xray_cdn_enabled && [[ -n "${XRAY_CDN_PORT:-}" ]]; then
+            port_regex+="|${XRAY_CDN_PORT}|$(xray_cdn_grpc_port)"
+        fi
+        port_regex+=")$"
+        ss_estab="$(ss -tan state established 2>/dev/null | awk -v re="$port_regex" '$4 ~ re {print $5}' || true)"
+    fi
+
+    if command -v journalctl >/dev/null 2>&1; then
+        journal_log="$(journalctl -u xray -n 2000 --output=short-unix --no-pager 2>/dev/null || true)"
+    fi
+
+    online_tmp="$(xray_mktemp)" || return 1
+    iplist_tmp="$(xray_mktemp)" || return 1
+    : > "$online_tmp"
+    : > "$iplist_tmp"
+
+    if [[ "$api_active" -eq 1 && -x "$XRAY_BIN" && -n "$clients_list" ]]; then
+        while IFS=$'\t' read -r name proto uuid; do
+            [[ -n "$name" ]] || continue
+            online_json="$("$XRAY_BIN" api statsonline -s "127.0.0.1:${api_port}" -t 2 -email "$name" 2>/dev/null || true)"
+            iplist_json="$("$XRAY_BIN" api statsonlineiplist -s "127.0.0.1:${api_port}" -t 2 -email "$name" 2>/dev/null || true)"
+            printf '%s\t%s\n' "$name" "$(printf '%s' "$online_json" | tr '\n' ' ')" >> "$online_tmp"
+            printf '%s\t%s\n' "$name" "$(printf '%s' "$iplist_json" | tr '\n' ' ')" >> "$iplist_tmp"
+        done <<< "$clients_list"
+    fi
+
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$api_active" "$clients_list" "$stats_json" "$ss_estab" "$journal_log" "$online_tmp" "$iplist_tmp" <<'PY'
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+api_active = sys.argv[1] == "1"
+clients_raw = sys.argv[2]
+stats_raw = sys.argv[3]
+ss_raw = sys.argv[4]
+journal_raw = sys.argv[5]
+online_path = Path(sys.argv[6])
+iplist_path = Path(sys.argv[7])
+
+def fmt_bytes(n: int) -> str:
+    val = float(max(0, n))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if val < 1024.0 or unit == "TB":
+            return f"{int(val)} B" if unit == "B" else f"{val:.1f} {unit}"
+        val /= 1024.0
+    return f"{n} B"
+
+def fmt_ago(ts: float, now: float) -> str:
+    if ts <= 0:
+        return "never"
+    diff = max(0, int(now - ts))
+    if diff < 60:
+        return f"{diff}s ago"
+    if diff < 3600:
+        return f"{diff // 60}m ago"
+    if diff < 86400:
+        h = diff // 3600
+        m = (diff % 3600) // 60
+        return f"{h}h {m}m ago"
+    d = diff // 86400
+    h = (diff % 86400) // 3600
+    return f"{d}d {h}h ago"
+
+def strip_port(addr: str) -> str:
+    addr = addr.strip()
+    if addr.startswith("["):
+        addr = addr.rsplit("]:", 1)[0].lstrip("[")
+    elif addr.count(":") == 1:
+        addr = addr.rsplit(":", 1)[0]
+    elif "]:" in addr:
+        addr = addr.rsplit("]:", 1)[0].lstrip("[")
+    else:
+        # e.g. [::ffff:1.2.3.4]:12345 already handled above; fallback
+        parts = addr.rsplit(":", 1)
+        if len(parts) == 2 and parts[1].isdigit():
+            addr = parts[0]
+    if addr.startswith("::ffff:"):
+        addr = addr[7:]
+    return addr
+
+clients = []
+for line in clients_raw.splitlines():
+    if not line.strip():
+        continue
+    parts = line.split("\t")
+    if len(parts) >= 3:
+        clients.append({"name": parts[0], "proto": parts[1], "uuid": parts[2]})
+
+user_up = {}
+user_down = {}
+inbound_up = {}
+inbound_down = {}
+if stats_raw.strip():
+    try:
+        sdata = json.loads(stats_raw)
+        for item in sdata.get("stat", []):
+            sname = item.get("name", "")
+            val = int(item.get("value", 0) or 0)
+            m = re.match(r"^user>>>(.+?)>>>traffic>>>(uplink|downlink)$", sname)
+            if m:
+                if m.group(2) == "uplink":
+                    user_up[m.group(1)] = val
+                else:
+                    user_down[m.group(1)] = val
+                continue
+            m2 = re.match(r"^inbound>>>(.+?)>>>traffic>>>(uplink|downlink)$", sname)
+            if m2:
+                if m2.group(2) == "uplink":
+                    inbound_up[m2.group(1)] = val
+                else:
+                    inbound_down[m2.group(1)] = val
+    except Exception:
+        pass
+
+online_counts = {}
+if online_path.is_file():
+    for line in online_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if "\t" not in line:
+            continue
+        cname, jraw = line.split("\t", 1)
+        jraw = jraw.strip()
+        if not jraw:
+            continue
+        try:
+            odata = json.loads(jraw)
+            # statsonline may return {"stat":{"value":N}} or {"value":N}
+            if isinstance(odata.get("stat"), dict):
+                online_counts[cname] = int(odata["stat"].get("value", 0) or 0)
+            else:
+                online_counts[cname] = int(odata.get("value", 0) or 0)
+        except Exception:
+            pass
+
+online_ips = {}
+online_ts = {}
+if iplist_path.is_file():
+    for line in iplist_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if "\t" not in line:
+            continue
+        cname, jraw = line.split("\t", 1)
+        jraw = jraw.strip()
+        if not jraw:
+            continue
+        try:
+            idata = json.loads(jraw)
+            ips_map = idata.get("ips") or {}
+            if isinstance(ips_map, dict) and ips_map:
+                online_ips[cname] = sorted(
+                    ips_map.keys(),
+                    key=lambda k: int(ips_map[k] or 0),
+                    reverse=True,
+                )
+                online_ts[cname] = max(int(v or 0) for v in ips_map.values())
+        except Exception:
+            pass
+
+j_last_ip = {}
+j_last_ts = {}
+j_re = re.compile(
+    r"^(\d+(?:\.\d+)?)\s+\S+\s+xray\[\d+\]:.*?from\s+(?:tcp:|udp:)?(\S+?):(\d+)\s+accepted\b.*?\bemail:\s*(\S+)"
+)
+for line in journal_raw.splitlines():
+    m = j_re.match(line.strip())
+    if not m:
+        continue
+    ts = float(m.group(1))
+    ip = strip_port(m.group(2))
+    cname = m.group(4)
+    if ts >= j_last_ts.get(cname, 0.0):
+        j_last_ts[cname] = ts
+        j_last_ip[cname] = ip
+
+ss_ips = [strip_port(x) for x in ss_raw.splitlines() if x.strip()]
+estab_count = len(ss_ips)
+
+now = time.time()
+online_users = 0
+rows = []
+for c in clients:
+    cname = c["name"]
+    sess = online_counts.get(cname, 0)
+    oips = online_ips.get(cname, [])
+    if oips and sess == 0:
+        sess = len(oips)
+    is_online = sess > 0 or bool(oips)
+    if is_online:
+        online_users += 1
+
+    last_ts = max(float(online_ts.get(cname, 0)), float(j_last_ts.get(cname, 0.0)))
+    if oips:
+        ip_disp = ", ".join(oips[:3]) + (f" (+{len(oips)-3})" if len(oips) > 3 else "")
+    elif cname in j_last_ip:
+        ip_disp = f"{j_last_ip[cname]} (last)"
+    else:
+        ip_disp = "-"
+
+    if api_active:
+        up_b = user_up.get(cname, 0)
+        dn_b = user_down.get(cname, 0)
+        traf_disp = f"{fmt_bytes(up_b)} / {fmt_bytes(dn_b)}"
+    else:
+        traf_disp = "n/a"
+
+    rows.append((
+        cname,
+        c["proto"],
+        "YES" if is_online else "no",
+        str(sess),
+        ip_disp,
+        fmt_ago(last_ts, now),
+        traf_disp,
+    ))
+
+print(f"Clients: {len(clients)} (Online: {online_users}, Active TCP sockets: {estab_count})")
+if api_active:
+    tot_up = sum(inbound_up.values()) if inbound_up else sum(user_up.values())
+    tot_dn = sum(inbound_down.values()) if inbound_down else sum(user_down.values())
+    print(f"Traffic (since restart): UP {fmt_bytes(tot_up)} / DOWN {fmt_bytes(tot_dn)}")
+    if inbound_up or inbound_down:
+        tags = sorted(set(inbound_up.keys()) | set(inbound_down.keys()))
+        parts = [
+            f"{t}: {fmt_bytes(inbound_up.get(t, 0))} / {fmt_bytes(inbound_down.get(t, 0))}"
+            for t in tags
+            if (inbound_up.get(t, 0) + inbound_down.get(t, 0)) > 0
+        ]
+        if parts:
+            print("Inbound traffic: " + " | ".join(parts))
+else:
+    print("Stats API: inactive (run reconfigure or --update to enable per-client traffic & online stats)")
+
+if ss_ips:
+    counts = {}
+    for ip in ss_ips:
+        counts[ip] = counts.get(ip, 0) + 1
+    top_ss = ", ".join(f"{ip} ({cnt})" for ip, cnt in sorted(counts.items(), key=lambda kv: -kv[1])[:5])
+    print(f"Active peer sockets: {top_ss}")
+
+if rows:
+    print("")
+    headers = ("CLIENT", "PROTO", "ONLINE", "SESSIONS", "IP(S)", "LAST SEEN", "TRAFFIC (UP / DOWN)")
+    widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
+    fmt = "  ".join(f"{{:<{w}}}" for w in widths)
+    print(fmt.format(*headers))
+    print("  ".join("-" * w for w in widths))
+    for r in rows:
+        print(fmt.format(*r))
+PY
+    else
+        local n estab_n
+        n="$(printf '%s\n' "$clients_list" | sed '/^$/d' | wc -l | tr -d ' ')"
+        estab_n="$(printf '%s\n' "$ss_estab" | sed '/^$/d' | wc -l | tr -d ' ')"
+        echo "Clients: ${n} (Active TCP sockets: ${estab_n})"
+        [[ -n "$clients_list" ]] && printf '%s\n' "$clients_list"
+    fi
+}
+
 xray_status() {
-    local n=0
+    local api_port="${XRAY_API_PORT:-10085}"
+    local since=""
     echo "Xray binary: ${XRAY_BIN} $( [[ -x $XRAY_BIN ]] && echo OK || echo MISSING )"
     if systemctl is-active --quiet xray 2>/dev/null; then
-        echo "Service: running"
+        since="$(systemctl show -p ActiveEnterTimestamp --value xray 2>/dev/null || true)"
+        if [[ -n "$since" ]]; then
+            echo "Service: running (since ${since})"
+        else
+            echo "Service: running"
+        fi
     else
         echo "Service: NOT running"
     fi
     if xray_load_config; then
+        api_port="${XRAY_API_PORT:-10085}"
         echo "Vision TCP port: ${XRAY_VISION_PORT}"
         echo "XHTTP TCP port: ${XRAY_XHTTP_PORT}"
         echo "gRPC TCP port: ${XRAY_GRPC_PORT}"
@@ -1290,9 +1603,10 @@ xray_status() {
     else
         echo "Config: not found ($XRAY_CONFIG_FILE)"
     fi
-    n="$(xray_list_clients | wc -l | tr -d ' ')"
-    echo "Clients: ${n}"
+    _xray_status_metrics
     if command -v ss >/dev/null 2>&1 && [[ -n "${XRAY_VISION_PORT:-}" ]]; then
-        ss -lnt | grep -E ":${XRAY_VISION_PORT}|:${XRAY_XHTTP_PORT}|:${XRAY_GRPC_PORT}|:${XRAY_CDN_PORT}" || true
+        echo ""
+        echo "Listening sockets:"
+        ss -lnt | grep -E ":${XRAY_VISION_PORT}|:${XRAY_XHTTP_PORT}|:${XRAY_GRPC_PORT}|:${XRAY_CDN_PORT:-0}|:${api_port}" || true
     fi
 }
