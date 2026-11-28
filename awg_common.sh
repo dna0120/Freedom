@@ -3,7 +3,7 @@
 # ==============================================================================
 # Shared function library for AmneziaWG 3.x and 2.0
 # Author: @dna0120
-# Version: 6.3.12
+# Version: 6.3.13
 # Date: 2026-11-28
 # Repository: https://github.com/dna0120/Freedom
 # ==============================================================================
@@ -24,7 +24,7 @@ KEYS_DIR="${KEYS_DIR:-$AWG_DIR/keys}"
 # drifted apart (one file updated, the other not) - otherwise the mismatch shows
 # up as a "command not found" somewhere random. Bumped with the other versions.
 # shellcheck disable=SC2034  # used by the manage script after sourcing
-AWG_COMMON_VERSION="6.3.12"
+AWG_COMMON_VERSION="6.3.13"
 
 # --- Auto-cleanup of temporary files ---
 # NOTE: trap is NOT set here to avoid overwriting the caller's trap handler.
