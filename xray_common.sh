@@ -5,8 +5,8 @@
 #   - VLESS + REALITY: Vision / XHTTP / gRPC
 #   - Optional CDN front: XHTTP+TLS / gRPC+TLS (domain + cert, Cloudflare-friendly)
 # Author: @dna0120
-# Version: 5.22.0
-# Date: 2026-11-29
+# Version: 5.22.1
+# Date: 2026-12-02
 # Repository: https://github.com/dna0120/Freedom
 # ==============================================================================
 
@@ -18,7 +18,7 @@ XRAY_BIN="${XRAY_BIN:-/usr/local/bin/xray}"
 XRAY_CERT_DIR="${XRAY_CERT_DIR:-$XRAY_DIR/certs}"
 XRAY_SNI_CANDIDATES_FILE="${XRAY_SNI_CANDIDATES_FILE:-$XRAY_DIR/sni_candidates.txt}"
 XRAY_API_PORT="${XRAY_API_PORT:-10085}"
-XRAY_COMMON_VERSION="5.22.0"
+XRAY_COMMON_VERSION="5.22.1"
 
 _XRAY_TEMP_FILES=()
 _XRAY_TEMP_REGISTRY="${XRAY_DIR}/.xray_temp_registry.$$"
@@ -1289,11 +1289,23 @@ xray_maybe_close_ufw() {
 _xray_status_metrics() {
     local api_port="${XRAY_API_PORT:-10085}"
     local api_active=0
-    local clients_list stats_json="" journal_log="" ss_estab=""
     local name proto uuid online_json iplist_json
-    local online_tmp iplist_tmp
+    local clients_tmp stats_tmp ss_tmp journal_tmp online_tmp iplist_tmp
 
-    clients_list="$(xray_list_clients)"
+    clients_tmp="$(xray_mktemp)" || return 1
+    stats_tmp="$(xray_mktemp)" || return 1
+    ss_tmp="$(xray_mktemp)" || return 1
+    journal_tmp="$(xray_mktemp)" || return 1
+    online_tmp="$(xray_mktemp)" || return 1
+    iplist_tmp="$(xray_mktemp)" || return 1
+    : > "$clients_tmp"
+    : > "$stats_tmp"
+    : > "$ss_tmp"
+    : > "$journal_tmp"
+    : > "$online_tmp"
+    : > "$iplist_tmp"
+
+    xray_list_clients > "$clients_tmp"
 
     if systemctl is-active --quiet xray 2>/dev/null && command -v ss >/dev/null 2>&1; then
         if ss -lnt 2>/dev/null | grep -qE "127\.0\.0\.1:${api_port}[[:space:]]"; then
@@ -1302,7 +1314,7 @@ _xray_status_metrics() {
     fi
 
     if [[ "$api_active" -eq 1 && -x "$XRAY_BIN" ]]; then
-        stats_json="$("$XRAY_BIN" api statsquery -s "127.0.0.1:${api_port}" -t 2 -pattern "" 2>/dev/null || true)"
+        "$XRAY_BIN" api statsquery -s "127.0.0.1:${api_port}" -t 2 -pattern "" > "$stats_tmp" 2>/dev/null || true
     fi
 
     if command -v ss >/dev/null 2>&1 && [[ -n "${XRAY_VISION_PORT:-}" ]]; then
@@ -1313,43 +1325,50 @@ _xray_status_metrics() {
             port_regex+="|${XRAY_CDN_PORT}|$(xray_cdn_grpc_port)"
         fi
         port_regex+=")$"
-        ss_estab="$(ss -tan state established 2>/dev/null | awk -v re="$port_regex" '$4 ~ re {print $5}' || true)"
+        ss -tan state established 2>/dev/null | awk -v re="$port_regex" '$4 ~ re {print $5}' > "$ss_tmp" || true
     fi
 
     if command -v journalctl >/dev/null 2>&1; then
-        journal_log="$(journalctl -u xray -n 2000 --output=short-unix --no-pager 2>/dev/null || true)"
+        journalctl -u xray -n 2000 --output=short-unix --no-pager > "$journal_tmp" 2>/dev/null || true
     fi
 
-    online_tmp="$(xray_mktemp)" || return 1
-    iplist_tmp="$(xray_mktemp)" || return 1
-    : > "$online_tmp"
-    : > "$iplist_tmp"
-
-    if [[ "$api_active" -eq 1 && -x "$XRAY_BIN" && -n "$clients_list" ]]; then
+    if [[ "$api_active" -eq 1 && -x "$XRAY_BIN" && -s "$clients_tmp" ]]; then
         while IFS=$'\t' read -r name proto uuid; do
             [[ -n "$name" ]] || continue
             online_json="$("$XRAY_BIN" api statsonline -s "127.0.0.1:${api_port}" -t 2 -email "$name" 2>/dev/null || true)"
             iplist_json="$("$XRAY_BIN" api statsonlineiplist -s "127.0.0.1:${api_port}" -t 2 -email "$name" 2>/dev/null || true)"
             printf '%s\t%s\n' "$name" "$(printf '%s' "$online_json" | tr '\n' ' ')" >> "$online_tmp"
             printf '%s\t%s\n' "$name" "$(printf '%s' "$iplist_json" | tr '\n' ' ')" >> "$iplist_tmp"
-        done <<< "$clients_list"
+        done < "$clients_tmp"
     fi
 
     if command -v python3 >/dev/null 2>&1; then
-        python3 - "$api_active" "$clients_list" "$stats_json" "$ss_estab" "$journal_log" "$online_tmp" "$iplist_tmp" <<'PY'
+        python3 - "$api_active" "$clients_tmp" "$stats_tmp" "$ss_tmp" "$journal_tmp" "$online_tmp" "$iplist_tmp" <<'PY'
 import json
 import re
 import sys
 import time
 from pathlib import Path
 
+def read_text_file(p: str) -> str:
+    path = Path(p)
+    return path.read_text(encoding="utf-8", errors="ignore") if path.is_file() else ""
+
 api_active = sys.argv[1] == "1"
-clients_raw = sys.argv[2]
-stats_raw = sys.argv[3]
-ss_raw = sys.argv[4]
-journal_raw = sys.argv[5]
+clients_raw = read_text_file(sys.argv[2])
+stats_raw = read_text_file(sys.argv[3])
+ss_raw = read_text_file(sys.argv[4])
+journal_raw = read_text_file(sys.argv[5])
 online_path = Path(sys.argv[6])
 iplist_path = Path(sys.argv[7])
+
+PROTO_LABELS = {
+    "vision": "VLESS+REALITY+Vision",
+    "xhttp": "VLESS+REALITY+XHTTP",
+    "grpc": "VLESS+REALITY+gRPC",
+    "cdn-xhttp": "VLESS+TLS+XHTTP",
+    "cdn-grpc": "VLESS+TLS+gRPC",
+}
 
 def fmt_bytes(n: int) -> str:
     val = float(max(0, n))
@@ -1517,7 +1536,7 @@ for c in clients:
 
     rows.append((
         cname,
-        c["proto"],
+        PROTO_LABELS.get(c["proto"], c["proto"]),
         "YES" if is_online else "no",
         str(sess),
         ip_disp,
@@ -1561,10 +1580,10 @@ if rows:
 PY
     else
         local n estab_n
-        n="$(printf '%s\n' "$clients_list" | sed '/^$/d' | wc -l | tr -d ' ')"
-        estab_n="$(printf '%s\n' "$ss_estab" | sed '/^$/d' | wc -l | tr -d ' ')"
+        n="$(sed '/^$/d' "$clients_tmp" | wc -l | tr -d ' ')"
+        estab_n="$(sed '/^$/d' "$ss_tmp" | wc -l | tr -d ' ')"
         echo "Clients: ${n} (Active TCP sockets: ${estab_n})"
-        [[ -n "$clients_list" ]] && printf '%s\n' "$clients_list"
+        [[ -s "$clients_tmp" ]] && cat "$clients_tmp"
     fi
 }
 
