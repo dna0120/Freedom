@@ -17,10 +17,10 @@ fi
 
 # --- Safe mode and Constants ---
 set -o pipefail
-SCRIPT_VERSION="6.5.0"
+SCRIPT_VERSION="6.6.0"
 # Freedom's own release counter; SCRIPT_VERSION tracks the AmneziaWG upstream.
-FREEDOM_VERSION="1.3.37"
-UPSTREAM_AWG_PIN="v6.5.0"
+FREEDOM_VERSION="1.3.38"
+UPSTREAM_AWG_PIN="v6.6.0"
 UPSTREAM_AWG_REPO="bivlked/amneziawg-installer"
 
 FREEDOM_REF="${FREEDOM_REF:-main}"
@@ -62,8 +62,8 @@ HY2_MANAGE_SCRIPT_PATH="$HY2_DIR/manage_hysteria.sh"
 # SHA256 checksums of downloaded scripts. Updated at each release.
 # Verified in step5_download_scripts() after curl.
 # Format: sha256sum output (hex, 64 chars).
-COMMON_SCRIPT_SHA256="d5bcc8a560e6622681d34c9ef5eaf0caac95988ea8984606e52b287e2540610b"
-MANAGE_SCRIPT_SHA256="bc2f62573d7f6c6789d79938cd974ac541369249a5c4227dc6260d3af50154cb"
+COMMON_SCRIPT_SHA256="188ddde3c587185b593085fbd2c78060192ad076e94a7046e6c72b7f60122e36"
+MANAGE_SCRIPT_SHA256="28b14aa442e76fb99aefee84c3d24ebbd99168e41d2c1baebae8d9c753131aee"
 XRAY_COMMON_SCRIPT_SHA256="fef75c354d05847314e06ddf405c226956eadcec7b4993d950270a61bcb08a62"
 XRAY_MANAGE_SCRIPT_SHA256="880d35faffb67b1f55538d8eb613afa4cd2a37780a426544ec35a314d14e6bf2"
 HY2_COMMON_SCRIPT_SHA256="a495f9c9891b3aebd7cacbeefe60471d8865783b4bdc9698970039ef75c4a927"
