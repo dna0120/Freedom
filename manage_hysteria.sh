@@ -7,11 +7,11 @@ fi
 # ==============================================================================
 # Hysteria2 peer management
 # Author: @dna0120
-# Version: 5.21.2
+# Version: 5.23.0
 # Repository: https://github.com/dna0120/Freedom
 # ==============================================================================
 
-SCRIPT_VERSION="5.21.2"
+SCRIPT_VERSION="5.23.0"
 set -o pipefail
 HY2_DIR="/root/hysteria"
 HY2_CONFIG_FILE="$HY2_DIR/hy2setup_cfg.init"
@@ -24,6 +24,10 @@ NO_COLOR=0
 AUTO_YES=0
 COMMAND=""
 CLIENT_NAME=""
+SB_UP=""
+SB_DOWN=""
+SB_MTU=""
+SB_ALL=0
 
 _manage_cleaned=0
 _manage_cleanup() {
@@ -74,10 +78,15 @@ Commands:
   add <name>       Add a Hysteria2 client (userpass)
   list             List clients
   remove <name>    Revoke a client
+  singbox <name|--all>  Export sing-box JSON config
   status|check     Show Hysteria2 status
   reconfigure      Re-apply server config
 
 Options:
+  --up=<mbps>      sing-box Brutal upload Mbps (default: 30)
+  --down=<mbps>    sing-box Brutal download Mbps (default: 80)
+  --mtu=<bytes>    sing-box TUN MTU 1280-1500 (default: 1350)
+  --all            Export sing-box config for all clients
   -y, --yes        Skip confirmations
   --no-color       Disable colors
 EOF
@@ -85,8 +94,12 @@ EOF
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        add|list|remove|status|check|reconfigure)
+        add|list|remove|singbox|status|check|reconfigure)
             COMMAND="$1" ;;
+        --up=*) SB_UP="${1#*=}" ;;
+        --down=*) SB_DOWN="${1#*=}" ;;
+        --mtu=*) SB_MTU="${1#*=}" ;;
+        --all) SB_ALL=1 ;;
         --yes|-y) AUTO_YES=1 ;;
         --no-color) NO_COLOR=1 ;;
         --help|-h) usage; exit 0 ;;
@@ -120,6 +133,9 @@ source "$COMMON_SCRIPT_PATH"
 case "$COMMAND" in
     add)
         [[ -n "$CLIENT_NAME" ]] || die "Usage: manage_hysteria.sh add <name>"
+        [[ -n "$SB_UP" ]] && export HY2_SINGBOX_UP_MBPS="$SB_UP"
+        [[ -n "$SB_DOWN" ]] && export HY2_SINGBOX_DOWN_MBPS="$SB_DOWN"
+        [[ -n "$SB_MTU" ]] && export HY2_SINGBOX_MTU="$SB_MTU"
         mkdir -p "$HY2_CLIENTS_DIR"
         exec 9>"$HY2_DIR/.hy2_config.lock"
         flock -w 60 9 || die "Could not lock $HY2_DIR/.hy2_config.lock"
@@ -133,6 +149,8 @@ case "$COMMAND" in
         echo ""
         echo "User: $(awk -F= '/HY2_CLIENT_USER/{print $2}' "$HY2_CLIENTS_DIR/${CLIENT_NAME}.meta")"
         echo "YAML: $HY2_CLIENTS_DIR/${CLIENT_NAME}.yaml"
+        [[ -f "$HY2_CLIENTS_DIR/${CLIENT_NAME}-singbox.json" ]] \
+            && echo "sing-box: $HY2_CLIENTS_DIR/${CLIENT_NAME}-singbox.json"
         echo "Link:"
         echo "$link"
         echo ""
@@ -160,6 +178,30 @@ case "$COMMAND" in
         hy2_remove_client "$CLIENT_NAME" || die "Failed to revoke '$CLIENT_NAME'"
         flock -u 9
         log "Revoked Hysteria2 client '$CLIENT_NAME'"
+        ;;
+    singbox)
+        hy2_load_config || die "Hysteria2 is not configured"
+        up_val="${SB_UP:-${HY2_SINGBOX_UP_MBPS:-30}}"
+        down_val="${SB_DOWN:-${HY2_SINGBOX_DOWN_MBPS:-80}}"
+        mtu_val="${SB_MTU:-${HY2_SINGBOX_MTU:-1350}}"
+        if [[ "$SB_ALL" -eq 1 || "$CLIENT_NAME" == "all" ]]; then
+            count=0
+            shopt -s nullglob
+            for f in "$HY2_CLIENTS_DIR"/*.meta; do
+                cname="$(basename "$f" .meta)"
+                out_path="$(hy2_export_singbox "$cname" "$up_val" "$down_val" "$mtu_val")" \
+                    || die "Failed to export sing-box config for '$cname'"
+                echo "sing-box: $out_path"
+                count=$((count + 1))
+            done
+            shopt -u nullglob
+            [[ "$count" -gt 0 ]] || die "No Hysteria2 clients found."
+        else
+            [[ -n "$CLIENT_NAME" ]] || die "Usage: manage_hysteria.sh singbox <name|--all> [--up=30] [--down=80] [--mtu=1350]"
+            out_path="$(hy2_export_singbox "$CLIENT_NAME" "$up_val" "$down_val" "$mtu_val")" \
+                || die "Failed to export sing-box config for '$CLIENT_NAME'"
+            echo "sing-box: $out_path"
+        fi
         ;;
     status|check)
         hy2_status

@@ -5,8 +5,8 @@
 #   - VLESS + REALITY: Vision / XHTTP / gRPC
 #   - Optional CDN front: XHTTP+TLS / gRPC+TLS (domain + cert, Cloudflare-friendly)
 # Author: @dna0120
-# Version: 5.22.1
-# Date: 2026-12-02
+# Version: 5.23.0
+# Date: 2026-12-03
 # Repository: https://github.com/dna0120/Freedom
 # ==============================================================================
 
@@ -18,7 +18,8 @@ XRAY_BIN="${XRAY_BIN:-/usr/local/bin/xray}"
 XRAY_CERT_DIR="${XRAY_CERT_DIR:-$XRAY_DIR/certs}"
 XRAY_SNI_CANDIDATES_FILE="${XRAY_SNI_CANDIDATES_FILE:-$XRAY_DIR/sni_candidates.txt}"
 XRAY_API_PORT="${XRAY_API_PORT:-10085}"
-XRAY_COMMON_VERSION="5.22.1"
+XRAY_SINGBOX_MTU="${XRAY_SINGBOX_MTU:-}"
+XRAY_COMMON_VERSION="5.23.0"
 
 _XRAY_TEMP_FILES=()
 _XRAY_TEMP_REGISTRY="${XRAY_DIR}/.xray_temp_registry.$$"
@@ -387,7 +388,7 @@ xray_import_sni_file() {
     (( added > 0 || pq + bad + skipped > 0 ))
 }
 
-# Discover nearby HTTPS domains with Reality-SNI-Finder
+# Discover nearby HTTPS domains with Reality-SNI-Finde
 # (https://github.com/ShatakVPN/Reality-SNI-Finder), then keep only those that
 # Freedom's live REALITY checks accept. Scanning neighbor /24s may violate a
 # host's AUP — we use conservative defaults and require an explicit opt-in.
@@ -1208,7 +1209,242 @@ EOF
     chmod 600 "$meta_file"
     printf '%s\n' "$link" > "$XRAY_CLIENTS_DIR/${name}.url"
     chmod 600 "$XRAY_CLIENTS_DIR/${name}.url"
+    xray_write_singbox_client_file "$name" "$proto" "$uuid" >/dev/null 2>&1 || true
     printf '%s\n' "$link"
+}
+
+xray_singbox_supported_proto() {
+    case "$1" in
+        vision|grpc|cdn-grpc) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+xray_write_singbox_client_file() {
+    local name="$1" proto="$2" uuid="$3" mtu="${4:-${XRAY_SINGBOX_MTU:-}}"
+    local host port sni out_file tmp mtu_line="" outbound_json=""
+    out_file="$XRAY_CLIENTS_DIR/${name}-singbox.json"
+
+    if ! xray_singbox_supported_proto "$proto"; then
+        rm -f "$out_file" 2>/dev/null || true
+        return 2
+    fi
+
+    if [[ -n "$mtu" ]]; then
+        [[ "$mtu" =~ ^[0-9]+$ ]] && (( mtu >= 1280 && mtu <= 1500 )) || {
+            log_error "Invalid sing-box MTU (1280-1500): $mtu"
+            return 1
+        }
+        mtu_line=$(printf '      "mtu": %s,' "$mtu")
+        mtu_line+=$'\n'
+    fi
+
+    host="$(xray_get_public_ip 2>/dev/null || true)"
+    [[ -n "$host" ]] || host="${XRAY_ENDPOINT:-127.0.0.1}"
+    sni="${XRAY_SNI}"
+    case "$proto" in
+        vision)   port="${XRAY_VISION_PORT}" ;;
+        grpc)     port="${XRAY_GRPC_PORT}" ;;
+        cdn-grpc) host="${XRAY_DOMAIN:-$host}"; port="$(xray_cdn_grpc_port)"; sni="${XRAY_DOMAIN}" ;;
+    esac
+
+    case "$proto" in
+        vision)
+            outbound_json=$(cat <<EOF
+    {
+      "type": "vless",
+      "tag": "proxy",
+      "server": "$(xray_json_escape "$host")",
+      "server_port": ${port},
+      "uuid": "$(xray_json_escape "$uuid")",
+      "flow": "xtls-rprx-vision",
+      "packet_encoding": "xudp",
+      "tls": {
+        "enabled": true,
+        "server_name": "$(xray_json_escape "$sni")",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "$(xray_json_escape "$XRAY_PUBLIC_KEY")",
+          "short_id": "$(xray_json_escape "$XRAY_SHORT_ID")"
+        }
+      }
+    }
+EOF
+)
+            ;;
+        grpc)
+            outbound_json=$(cat <<EOF
+    {
+      "type": "vless",
+      "tag": "proxy",
+      "server": "$(xray_json_escape "$host")",
+      "server_port": ${port},
+      "uuid": "$(xray_json_escape "$uuid")",
+      "packet_encoding": "xudp",
+      "tls": {
+        "enabled": true,
+        "server_name": "$(xray_json_escape "$sni")",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "$(xray_json_escape "$XRAY_PUBLIC_KEY")",
+          "short_id": "$(xray_json_escape "$XRAY_SHORT_ID")"
+        }
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "$(xray_json_escape "${XRAY_GRPC_SERVICE}")"
+      }
+    }
+EOF
+)
+            ;;
+        cdn-grpc)
+            outbound_json=$(cat <<EOF
+    {
+      "type": "vless",
+      "tag": "proxy",
+      "server": "$(xray_json_escape "$host")",
+      "server_port": ${port},
+      "uuid": "$(xray_json_escape "$uuid")",
+      "packet_encoding": "xudp",
+      "tls": {
+        "enabled": true,
+        "server_name": "$(xray_json_escape "$sni")",
+        "alpn": ["h2"],
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "$(xray_json_escape "${XRAY_GRPC_SERVICE}")"
+      }
+    }
+EOF
+)
+            ;;
+    esac
+
+    tmp="$(xray_mktemp "$XRAY_CLIENTS_DIR" ".json")" || return 1
+    cat > "$tmp" <<EOF
+{
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "tag": "remote",
+        "type": "https",
+        "server": "1.1.1.1",
+        "path": "/dns-query",
+        "detour": "proxy"
+      },
+      {
+        "tag": "fakeip",
+        "type": "fakeip",
+        "inet4_range": "198.18.0.0/15"
+      }
+    ],
+    "rules": [
+      {
+        "query_type": [
+          "A",
+          "AAAA"
+        ],
+        "server": "fakeip"
+      }
+    ],
+    "final": "remote",
+    "strategy": "ipv4_only"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "address": [
+        "172.19.0.1/30"
+      ],
+${mtu_line}      "auto_route": true,
+      "strict_route": true,
+      "stack": "gvisor"
+    }
+  ],
+  "outbounds": [
+${outbound_json},
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff",
+        "timeout": "300ms"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        "protocol": "quic",
+        "action": "reject"
+      },
+      {
+        "network": "udp",
+        "port": 443,
+        "action": "reject"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct"
+      }
+    ],
+    "final": "proxy",
+    "auto_detect_interface": true
+  },
+  "experimental": {
+    "cache_file": {
+      "enabled": true,
+      "store_fakeip": true
+    }
+  }
+}
+EOF
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$out_file"
+}
+
+xray_export_singbox() {
+    local name="$1" mtu="${2:-${XRAY_SINGBOX_MTU:-}}"
+    local proto uuid rc=0
+    xray_valid_name "$name" || { log_error "Invalid client name"; return 1; }
+    xray_client_exists "$name" || { log_error "Client '$name' not found"; return 1; }
+    xray_load_config || { log_error "Xray is not configured"; return 1; }
+    # shellcheck source=/dev/null
+    source "$XRAY_CLIENTS_DIR/${name}.meta"
+    proto="${XRAY_CLIENT_PROTO:-}"
+    uuid="${XRAY_CLIENT_UUID:-}"
+    [[ -n "$proto" && -n "$uuid" ]] || { log_error "Missing metadata for client '$name'"; return 1; }
+    xray_write_singbox_client_file "$name" "$proto" "$uuid" "$mtu" || rc=$?
+    if [[ "$rc" -eq 2 ]]; then
+        log_warn "Client '$name' uses '$proto' which is not supported by sing-box (only vision, grpc, cdn-grpc)."
+        return 2
+    elif [[ "$rc" -ne 0 ]]; then
+        return 1
+    fi
+    printf '%s\n' "$XRAY_CLIENTS_DIR/${name}-singbox.json"
 }
 
 xray_client_exists() {
@@ -1240,6 +1476,7 @@ xray_remove_client() {
     xray_client_exists "$name" || { log_error "Client '$name' not found"; return 1; }
     rm -f "$XRAY_CLIENTS_DIR/${name}.meta" \
           "$XRAY_CLIENTS_DIR/${name}.json" \
+          "$XRAY_CLIENTS_DIR/${name}-singbox.json" \
           "$XRAY_CLIENTS_DIR/${name}.url" \
           "$XRAY_CLIENTS_DIR/${name}.png"
     xray_load_config || return 1
@@ -1409,7 +1646,7 @@ def strip_port(addr: str) -> str:
             addr = parts[0]
     if addr.startswith("::ffff:"):
         addr = addr[7:]
-    return addr
+    return add
 
 clients = []
 for line in clients_raw.splitlines():

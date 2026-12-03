@@ -19,7 +19,7 @@ fi
 set -o pipefail
 SCRIPT_VERSION="6.6.0"
 # Freedom's own release counter; SCRIPT_VERSION tracks the AmneziaWG upstream.
-FREEDOM_VERSION="1.3.38"
+FREEDOM_VERSION="1.3.39"
 UPSTREAM_AWG_PIN="v6.6.0"
 UPSTREAM_AWG_REPO="bivlked/amneziawg-installer"
 
@@ -64,10 +64,10 @@ HY2_MANAGE_SCRIPT_PATH="$HY2_DIR/manage_hysteria.sh"
 # Format: sha256sum output (hex, 64 chars).
 COMMON_SCRIPT_SHA256="188ddde3c587185b593085fbd2c78060192ad076e94a7046e6c72b7f60122e36"
 MANAGE_SCRIPT_SHA256="28b14aa442e76fb99aefee84c3d24ebbd99168e41d2c1baebae8d9c753131aee"
-XRAY_COMMON_SCRIPT_SHA256="fef75c354d05847314e06ddf405c226956eadcec7b4993d950270a61bcb08a62"
-XRAY_MANAGE_SCRIPT_SHA256="880d35faffb67b1f55538d8eb613afa4cd2a37780a426544ec35a314d14e6bf2"
-HY2_COMMON_SCRIPT_SHA256="a495f9c9891b3aebd7cacbeefe60471d8865783b4bdc9698970039ef75c4a927"
-HY2_MANAGE_SCRIPT_SHA256="033f1381a965a88a8f800933dab2dcb855096ec8dbd6673b627ee8ddf2877a5e"
+XRAY_COMMON_SCRIPT_SHA256="a3162bb9bdf852cd2c87c6059df532a38052b55c78091c4530782658dd3b19e1"
+XRAY_MANAGE_SCRIPT_SHA256="59c93d5722a915d73459d19f5affb69ea805054f1dcf15358b8ff0b62eac923a"
+HY2_COMMON_SCRIPT_SHA256="2c4a0baba13d1a4ef65975aa581c0557287e1e8fc7441f1f98562fe5a6fc0a58"
+HY2_MANAGE_SCRIPT_SHA256="04e18c23b6c0199313a4754b6a1273bb5513c1f41e245f1f502ca7a8026a5784"
 
 # CLI flags
 UNINSTALL=0; HELP=0; HELP_EXIT_RC=0; DIAGNOSTIC=0; VERBOSE=0; NO_COLOR=0; AUTO_YES=0; NO_TWEAKS=0; NO_CPS=0
@@ -571,6 +571,7 @@ ui_text() {
                 menu_xray_list) echo "10) Danh sách client Xray" ;;
                 menu_xray_revoke) echo "11) Thu hồi client Xray" ;;
                 menu_xray_status) echo "12) Trạng thái Xray" ;;
+                menu_xray_singbox) echo "Xuất cấu hình sing-box (Xray)" ;;
                 menu_xray_sni_scan) echo "Quét / tìm SNI REALITY" ;;
                 menu_xray_sni_builtin) echo "1) Quét danh sách có sẵn (builtin + custom)" ;;
                 menu_xray_sni_discover) echo "2) Quét SNI gần VPS (Reality-SNI-Finder) rồi bổ sung" ;;
@@ -585,6 +586,7 @@ ui_text() {
                 menu_hy2_list) echo "17) Danh sách client Hysteria2" ;;
                 menu_hy2_revoke) echo "18) Thu hồi client Hysteria2" ;;
                 menu_hy2_status) echo "19) Trạng thái Hysteria2" ;;
+                menu_hy2_singbox) echo "Xuất cấu hình sing-box (Hysteria2)" ;;
                 menu_hy2_uninstall) echo "20) Gỡ Hysteria2" ;;
                 menu_hy2_reconfigure) echo "21) Cấu hình lại Hysteria2" ;;
                 menu_updates) echo "22) Kiểm tra / cập nhật" ;;
@@ -619,6 +621,12 @@ ui_text() {
                 client_qr_title) echo "QR code của file client:" ;;
                 no_clients) echo "Chưa có client nào!" ;;
                 select_revoke) echo "Chọn client muốn thu hồi" ;;
+                select_singbox) echo "Chọn client muốn xuất file sing-box (0 = tất cả)" ;;
+                select_zero_n) echo "Chọn [0-%s]: " ;;
+                singbox_up_prompt) echo "Upload Brutal Mbps [30]: " ;;
+                singbox_down_prompt) echo "Download Brutal Mbps [80]: " ;;
+                singbox_mtu_prompt) echo "TUN MTU [1350]: " ;;
+                singbox_mtu_opt_prompt) echo "TUN MTU (Enter = mặc định): " ;;
                 select_one_1) echo "Chọn client [1]: " ;;
                 select_one_n) echo "Chọn client [1-%s]: " ;;
                 revoking) echo "Đang thu hồi client '%s'..." ;;
@@ -674,6 +682,7 @@ ui_text() {
                 menu_xray_list) echo "10) List Xray clients" ;;
                 menu_xray_revoke) echo "11) Revoke Xray client" ;;
                 menu_xray_status) echo "12) Show Xray status" ;;
+                menu_xray_singbox) echo "Export sing-box config (Xray)" ;;
                 menu_xray_sni_scan) echo "Scan / discover REALITY SNI" ;;
                 menu_xray_sni_builtin) echo "1) Scan known list (builtin + custom)" ;;
                 menu_xray_sni_discover) echo "2) Discover nearby SNI (Reality-SNI-Finder) then import" ;;
@@ -688,6 +697,7 @@ ui_text() {
                 menu_hy2_list) echo "17) List Hysteria2 clients" ;;
                 menu_hy2_revoke) echo "18) Revoke Hysteria2 client" ;;
                 menu_hy2_status) echo "19) Show Hysteria2 status" ;;
+                menu_hy2_singbox) echo "Export sing-box config (Hysteria2)" ;;
                 menu_hy2_uninstall) echo "20) Uninstall Hysteria2" ;;
                 menu_hy2_reconfigure) echo "21) Reconfigure Hysteria2" ;;
                 menu_updates) echo "22) Check / apply updates" ;;
@@ -722,6 +732,12 @@ ui_text() {
                 client_qr_title) echo "Here is your client config as a QR Code:" ;;
                 no_clients) echo "You have no existing clients!" ;;
                 select_revoke) echo "Select the existing client you want to revoke" ;;
+                select_singbox) echo "Select client to export sing-box config (0 = all)" ;;
+                select_zero_n) echo "Select [0-%s]: " ;;
+                singbox_up_prompt) echo "Brutal Upload Mbps [30]: " ;;
+                singbox_down_prompt) echo "Brutal Download Mbps [80]: " ;;
+                singbox_mtu_prompt) echo "TUN MTU [1350]: " ;;
+                singbox_mtu_opt_prompt) echo "TUN MTU (Enter = default): " ;;
                 select_one_1) echo "Select one client [1]: " ;;
                 select_one_n) echo "Select one client [1-%s]: " ;;
                 revoking) echo "Revoking client '%s'..." ;;
@@ -879,7 +895,7 @@ apt_update_tolerant() {
 #   apt update + attempt 3 (last). After the third fail we return 1.
 #   Total wait between attempts is about 1.5 minutes.
 #
-#   The 1800s delay cap guards against arithmetic overflow if the helper
+#   The 1800s delay cap guards against arithmetic overflow if the helpe
 #   is ever called with a very large max.
 # ==============================================================================
 apt_wait_for_ppa_package() {
@@ -1147,7 +1163,7 @@ request_reboot() {
     # compare it with the current boot_id — if they match, the user did
     # not reboot, which means apt full-upgrade staged a new kernel on
     # disk but the running kernel is still the old one. DKMS would build
-    # the module against the old kernel and modprobe would fail after
+    # the module against the old kernel and modprobe would fail afte
     # the next reboot. Fail fast instead.
     if [[ "$next_step" == "2" ]] && [[ -r /proc/sys/kernel/random/boot_id ]]; then
         if cat /proc/sys/kernel/random/boot_id > "$AWG_DIR/.boot_id_before_step2" 2>/dev/null; then
@@ -1251,7 +1267,7 @@ check_kernel_version() {
     # The AmneziaWG 2.0 module is built via DKMS against the host kernel. On
     # kernels older than 5.15 (Ubuntu < 22.04, e.g. 5.4 on 20.04) the build
     # usually fails at step 2 with an opaque package-failure. Warn EXPLICITLY and
-    # early, before updates and reboots (issue #163). Not a die: on some older
+    # early, before updates and reboots (issue #163). Not a die: on some olde
     # kernels the module still builds (HWE and such), so WARN + confirm.
     local kver kmaj kmin
     kver=$(uname -r)
@@ -1330,7 +1346,7 @@ install_packages() {
         # C4: a hard apt_update_tolerant failure (GPG / binary-repo network / OOM)
         # is NOT source noise but a real error; continuing on a stale cache is not
         # safe (contract line ~138, same as callers 1975/2108). die aborts the
-        # install, so _APT_UPDATED=1 is set only on success - otherwise a later
+        # install, so _APT_UPDATED=1 is set only on success - otherwise a late
         # install_packages call in this session would silently skip the update.
         apt_update_tolerant || die "apt update error."
         _APT_UPDATED=1
@@ -1338,14 +1354,14 @@ install_packages() {
     if ! DEBIAN_FRONTEND=noninteractive apt install -y "${to_install[@]}"; then
         # v5.13.0: typical failure on 25.10/26.04 after an in-place upgrade
         # from 24.04 — the amneziawg-dkms postinst runs `dkms autoinstall`
-        # which iterates over ALL kernels in /lib/modules/. The leftover
+        # which iterates over ALL kernels in /lib/modules/. The leftove
         # 6.8.x headers were compiled with gcc-13, but 25.10 ships only
         # gcc-15 by default → autoinstall fails, dpkg leaves the dependent
         # amneziawg-tools / amneziawg unconfigured. Force-build the module
         # for the running kernel only and finish with dpkg --configure -a.
         if printf '%s\n' "${to_install[@]}" | grep -qx "amneziawg-dkms"; then
             log_warn "apt install did not complete — trying a DKMS build for the running kernel $(uname -r) only..."
-            local _mver
+            local _mve
             _mver="$(ls /var/lib/dkms/amneziawg/ 2>/dev/null | head -n1)"
             if [[ -n "$_mver" ]] \
                && dkms install -m amneziawg -v "$_mver" -k "$(uname -r)" --force \
@@ -1713,7 +1729,7 @@ _apply_isolation_to_allowed_ips() {
 
 # Server-name validation for the vpn:// URI (D#180): the description field is
 # shown in the Amnezia app after import. The constraints follow from storage
-# in awgsetup_cfg.init (the '...' wrapper) and JSON embedding: no quotes or
+# in awgsetup_cfg.init (the '...' wrapper) and JSON embedding: no quotes o
 # backslash, no control characters (the whole [[:cntrl:]] class: an ESC from
 # arrow keys in interactive input would break the JSON - je() does not escape
 # controls), no leading/trailing spaces (the client would show a visually
@@ -2135,7 +2151,7 @@ cleanup_system() {
     fi
 
     # cloud-init: remove only if NOT managing network
-    # Conservative approach: check cloud-init markers first, then renderer
+    # Conservative approach: check cloud-init markers first, then rendere
     if dpkg-query -W -f='${Status}' cloud-init 2>/dev/null | grep -q "ok installed"; then
         local cloud_manages_network=0
         # Check cloud-init markers (priority — safety)
@@ -2323,7 +2339,7 @@ SYSEOF
         modprobe tcp_bbr >/dev/null 2>&1 || true
         cat >> "$f" << SYSEOF
 net.core.default_qdisc = fq
-net.ipv4.tcp_congestion_control = bbr
+net.ipv4.tcp_congestion_control = bb
 SYSEOF
     fi
     sysctl -p "$f" >/dev/null 2>&1 || log_warn "sysctl -p error"
@@ -2486,7 +2502,7 @@ detect_ssh_ports() {
         fi
     fi
 
-    # Validate (decimal 1-65535, 10# guards against octal) + dedup preserving order
+    # Validate (decimal 1-65535, 10# guards against octal) + dedup preserving orde
     for p in $ports; do
         if [[ "$p" =~ ^[0-9]+$ ]]; then
             pp=$((10#$p))
@@ -2524,7 +2540,7 @@ setup_improved_firewall() {
     log "SSH port(s) for the UFW rule: ${ssh_ports}"
 
     # Port change on reinstall: delete the old port's rule before adding the
-    # new one, otherwise the old UDP port stays open forever - the only other
+    # new one, otherwise the old UDP port stays open forever - the only othe
     # ufw delete lives in uninstall and reads the already rewritten config
     # (Issue #175). SSH limit rules are deliberately left alone: auto-removing
     # an SSH rule on a misdetected port would cut off access to the server.
@@ -2635,9 +2651,9 @@ setup_fail2ban() {
     log "Configuring Fail2Ban..."
     if ! command -v fail2ban-client &>/dev/null; then
         install_packages fail2ban
-        # Marker: the fail2ban package was installed by our installer (rather
+        # Marker: the fail2ban package was installed by our installer (rathe
         # than being present before it). step_uninstall purges fail2ban only
-        # when the marker exists, so it never wipes SSH protection the user
+        # when the marker exists, so it never wipes SSH protection the use
         # had set up beforehand (symmetric to .ufw_enabled_by_installer).
         if command -v fail2ban-client &>/dev/null; then
             touch "$AWG_DIR/.fail2ban_installed_by_installer" 2>/dev/null || \
@@ -2952,7 +2968,7 @@ step_uninstall() {
         # If a user still has a jail.local from very old installer versions,
         # leave it for them to deal with.
         rm -f /etc/fail2ban/jail.d/amneziawg.conf 2>/dev/null
-        # If fail2ban was not purged (it predates us) - restart it without our
+        # If fail2ban was not purged (it predates us) - restart it without ou
         # jail: it was stopped above (systemctl stop fail2ban).
         if command -v fail2ban-client &>/dev/null && [[ ! -f "$AWG_DIR/.fail2ban_installed_by_installer" ]]; then
             systemctl restart fail2ban 2>/dev/null || log_warn "Failed to restart fail2ban after removing our jail."
@@ -2961,7 +2977,7 @@ step_uninstall() {
     log "Removing DKMS..."
     rm -rf /var/lib/dkms/amneziawg* || log_warn "DKMS removal error."
     log "Restoring sysctl..."
-    # Only the exact lines legacy versions of our installer wrote (=1 for
+    # Only the exact lines legacy versions of our installer wrote (=1 fo
     # all/default/lo). Previously ANY line containing disable_ipv6 was removed -
     # including lines added by the user themselves (e.g. an =0 override).
     if grep -qE '^net\.ipv6\.conf\.(all|default|lo)\.disable_ipv6[[:space:]]*=[[:space:]]*1[[:space:]]*$' /etc/sysctl.conf 2>/dev/null; then
@@ -3021,7 +3037,7 @@ initialize_setup() {
     log "Log file: $LOG_FILE"
 
     check_os_version
-    check_container
+    check_containe
     check_kernel_version
     check_free_space
 
@@ -3078,7 +3094,7 @@ initialize_setup() {
         CLIENT_DNS_1=${CLIENT_DNS_1:-1.1.1.1}
         CLIENT_DNS_2=${CLIENT_DNS_2:-1.0.0.1}
         AWG_MTU=${AWG_MTU:-}
-        # CLIENT_ISOLATION from the config: strictly 0|1 (the whitelist parser
+        # CLIENT_ISOLATION from the config: strictly 0|1 (the whitelist parse
         # does not check values, and configs get edited by hand). Otherwise the
         # arithmetic context [[ "on" -eq 1 ]] dereferences the string as an
         # empty variable (=0) and silently INVERTS the security setting: wrote
@@ -3170,7 +3186,7 @@ initialize_setup() {
     validate_port "$AWG_PORT"
     validate_subnet "$AWG_TUNNEL_SUBNET"
     # AWG_ENDPOINT may have come from CONFIG_FILE via safe_load_config (no CLI override).
-    # If the value is present and invalid — log_warn + reset to "" so the installer
+    # If the value is present and invalid — log_warn + reset to "" so the installe
     # falls back to auto-detect via get_server_public_ip (audit).
     if [[ -n "$AWG_ENDPOINT" ]] && ! validate_endpoint "$AWG_ENDPOINT"; then
         log_warn "AWG_ENDPOINT='$AWG_ENDPOINT' from $CONFIG_FILE is invalid, falling back to auto-detect."
@@ -3184,7 +3200,7 @@ initialize_setup() {
         else
             log "Requesting settings from user (first run)."
         fi
-        # Interactive input: a typo does not kill the install (the validator
+        # Interactive input: a typo does not kill the install (the validato
         # runs in a subshell -> die prints the error but only terminates the
         # subshell, and the prompt repeats). The final validate_* calls
         # outside the loop stay authoritative for CLI/config values (die is
@@ -3209,7 +3225,7 @@ initialize_setup() {
         validate_subnet "$AWG_TUNNEL_SUBNET"
         # Always re-ask these on first run / reconfigure (saved values are defaults).
         if [[ "$CLI_DISABLE_IPV6" == "default" ]]; then configure_ipv6; fi
-        configure_bbr
+        configure_bb
         if [[ "$CLI_ROUTING_MODE" == "default" ]]; then configure_routing_mode; fi
         configure_client_dns
         configure_mtu
@@ -3222,7 +3238,7 @@ initialize_setup() {
         fi
         # Resume unfinished install: offer BBR only if not active yet / CLI override.
         if [[ -n "${CLI_BBR:-}" ]] || ! bbr_is_enabled; then
-            configure_bbr
+            configure_bb
         fi
         if [[ -n "${CLI_DNS:-}" || -z "${CLIENT_DNS_1:-}" ]]; then configure_client_dns; fi
         if [[ -n "${CLI_MTU:-}" || -z "${AWG_MTU:-}" ]]; then configure_mtu; fi
@@ -3268,7 +3284,7 @@ initialize_setup() {
     if [[ -z "${AWG_Jc:-}" ]] || [[ -n "${CLI_PRESET:-}" ]] || [[ -n "${CLI_JC:-}" ]] \
         || [[ -n "${CLI_JMIN:-}" ]] || [[ -n "${CLI_JMAX:-}" ]]; then
         # generate_awg_params regenerates the WHOLE set (S1-S4, H1-H4, I1),
-        # not just the requested parameter: on a reinstall over a live server
+        # not just the requested parameter: on a reinstall over a live serve
         # every issued client config still holds the old H1-H4 and will stop
         # connecting. Warn loudly.
         if [[ "$config_exists" -eq 1 && -n "${AWG_Jc:-}" ]]; then
@@ -3302,7 +3318,7 @@ initialize_setup() {
     log "Saving settings to $CONFIG_FILE..."
     # temp in the target config's directory -> mv = atomic rename on the same
     # filesystem (not a cross-fs copy+unlink when /tmp is mounted as tmpfs).
-    local temp_conf cfg_dir
+    local temp_conf cfg_di
     cfg_dir="$(dirname "$CONFIG_FILE")"
     mkdir -p "$cfg_dir" 2>/dev/null
     temp_conf=$(mktemp -p "$cfg_dir") || die "mktemp error."
@@ -3648,7 +3664,7 @@ step2_install_amnezia() {
     _APT_UPDATED=0  # Reset: new sources will be added in this step
 
     # --ppa-amnezia-tolerant is REQUIRED already here: if a PPA file with a
-    # broken suite is left on disk (404 Release; e.g. questing from an older
+    # broken suite is left on disk (404 Release; e.g. questing from an olde
     # version or after an in-place upgrade), a strict update died BEFORE the
     # repair blocks below ever ran, so the repair never fired (live repro on
     # Debian 12, v5.16.0 cycle). Base repository errors remain fail-closed;
@@ -3760,7 +3776,7 @@ step2_install_amnezia() {
     else
         mkdir -p "$keyring_dir"
         log "Importing Amnezia PPA GPG key..."
-        # Atomic: pipe into temp, then mv — a half-written keyring never
+        # Atomic: pipe into temp, then mv — a half-written keyring neve
         # lives on the target path, even if curl/gpg die mid-way.
         local _kf_tmp
         _kf_tmp=$(mktemp -p "$keyring_dir" ".amnezia-ppa.gpg.tmp.XXXXXX") \
@@ -3781,7 +3797,7 @@ step2_install_amnezia() {
             die "Amnezia PPA GPG key import error."
         fi
         # Verify the downloaded key fingerprint against the expected one (pin).
-        local _got_fpr
+        local _got_fp
         _got_fpr=$(gpg --batch --no-tty --show-keys --with-colons "$_kf_tmp" 2>/dev/null \
             | awk -F: '/^fpr:/{print $10; exit}')
         if [[ "$_got_fpr" != "$_ppa_key_fpr" ]]; then
@@ -3815,7 +3831,7 @@ PPASRC
     #     below will retry (issue #68: ppa.launchpadcontent.net briefly down).
     #   - Any other non-source error (DNS / GPG mismatch / dpkg lock on the
     #     base mirror) → fail fast. Continuing on a stale apt-cache is unsafe —
-    #     the next apt-get install would fail with a less actionable error
+    #     the next apt-get install would fail with a less actionable erro
     #     (PR #69 review finding).
     if ! apt_update_tolerant --ppa-amnezia-tolerant; then
         log_error "apt-get update failed with a hard error — not a PPA outage (issue #68)."
@@ -3893,7 +3909,7 @@ PPASRC
     # system may still carry kernel headers from 24.04 (6.8.x) compiled with
     # gcc-13. 25.10 ships gcc-15 by default → dkms autoinstall in the
     # amneziawg-dkms postinst fails when building against stale kernels, and
-    # dpkg leaves amneziawg* unconfigured. If we detect kernel headers other
+    # dpkg leaves amneziawg* unconfigured. If we detect kernel headers othe
     # than the running one, install gcc-13 ahead of time (available in
     # questing/universe and 26.04 archive) so autoinstall succeeds for every
     # kernel.
@@ -4252,7 +4268,7 @@ step3_check_module() {
         log "  $line"
     done
 
-    local cv kr
+    local cv k
     cv=$(modinfo amneziawg 2>/dev/null | awk '/^vermagic:/{print $2}')
     if [[ -z "$cv" ]]; then
         die "Failed to read amneziawg vermagic. Check: modprobe amneziawg && modinfo amneziawg"
@@ -4266,7 +4282,7 @@ step3_check_module() {
 
     # Check awg version
     if command -v awg &>/dev/null; then
-        local awg_ver
+        local awg_ve
         awg_ver=$(awg --version 2>/dev/null || echo "unknown")
         log "awg version: $awg_ver"
     else
@@ -4328,7 +4344,7 @@ _verify_sha256_required() {
 
 _secure_download_strict() {
     local url="$1" target="$2" expected_sha256="$3" label="$4"
-    local tmp target_dir
+    local tmp target_di
     target_dir=$(dirname "$target")
     mkdir -p "$target_dir" || die "Cannot create $target_dir"
     tmp=$(mktemp -p "$target_dir" ".${label//\//_}.tmp.XXXXXX") \
@@ -4356,7 +4372,7 @@ _secure_download_strict() {
 # If any step fails, temp is removed and target is untouched.
 _secure_download() {
     local url="$1" target="$2" expected_sha256="$3" label="$4"
-    local tmp target_dir
+    local tmp target_di
     target_dir=$(dirname "$target")
     tmp=$(mktemp -p "$target_dir" ".${label//\//_}.tmp.XXXXXX") \
         || die "Failed to create temp file for $label"
@@ -4555,7 +4571,7 @@ step_install_xray() {
     log "### XRAY INSTALL (VLESS + REALITY Vision/XHTTP/gRPC + optional CDN) ###"
     mkdir -p "$XRAY_DIR" "$XRAY_CLIENTS_DIR" || die "Cannot create $XRAY_DIR"
     chmod 700 "$XRAY_DIR" "$XRAY_CLIENTS_DIR"
-    xray_seed_scripts_from_installer_dir
+    xray_seed_scripts_from_installer_di
     ensure_xray_scripts
     # shellcheck source=/dev/null
     source "$XRAY_COMMON_SCRIPT_PATH"
@@ -4868,6 +4884,57 @@ menu_xray_show_status() {
     run_manage_xray status || true
 }
 
+menu_xray_export_singbox() {
+    if ! xray_stack_ready; then
+        echo "$(ui_text xray_not_installed)"
+        return 0
+    fi
+    ensure_xray_scripts
+    local f cname cproto count=0 pick="" mtu_in=""
+    local -a names=() protos=()
+    shopt -s nullglob
+    for f in "$XRAY_CLIENTS_DIR"/*.meta; do
+        cname="$(basename "$f" .meta)"
+        cproto="$(awk -F= '/^XRAY_CLIENT_PROTO=/{print $2; exit}' "$f" 2>/dev/null)"
+        names+=("$cname")
+        protos+=("${cproto:-?}")
+    done
+    shopt -u nullglob
+    count=${#names[@]}
+    if [[ "$count" -eq 0 ]]; then
+        echo ""
+        echo "$(ui_text no_clients)"
+        return 0
+    fi
+    echo ""
+    echo "$(ui_text select_singbox)"
+    echo "0) All"
+    local i
+    for i in "${!names[@]}"; do
+        printf '%s) %s (%s)\n' "$((i+1))" "${names[$i]}" "${protos[$i]}"
+    done
+    local _sel_prompt
+    printf -v _sel_prompt "$(ui_text select_zero_n)" "$count"
+    until [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 0 && pick <= count )); do
+        read -rp "$_sel_prompt" pick < /dev/tty || return 0
+    done
+    read -rp "$(ui_text singbox_mtu_opt_prompt)" mtu_in < /dev/tty || mtu_in=""
+    mtu_in="${mtu_in//[[:space:]]/}"
+    if [[ -n "$mtu_in" ]] && ! { [[ "$mtu_in" =~ ^[0-9]+$ ]] && (( mtu_in >= 1280 && mtu_in <= 1500 )); }; then
+        log_warn "Invalid MTU '$mtu_in' (expected 1280-1500); using default."
+        mtu_in=""
+    fi
+    echo ""
+    local -a extra_args=()
+    [[ -n "$mtu_in" ]] && extra_args+=("--mtu=${mtu_in}")
+    if [[ "$pick" -eq 0 ]]; then
+        run_manage_xray singbox --all "${extra_args[@]}" || true
+    else
+        cname="${names[$((pick-1))]}"
+        run_manage_xray singbox "$cname" "${extra_args[@]}" || true
+    fi
+}
+
 menu_xray_sni_scan() {
     if ! xray_stack_ready; then
         echo "$(ui_text xray_not_installed)"
@@ -4975,7 +5042,7 @@ step_install_hy2() {
     log "### HYSTERIA2 INSTALL ###"
     mkdir -p "$HY2_DIR" "$HY2_CLIENTS_DIR" || die "Cannot create $HY2_DIR"
     chmod 700 "$HY2_DIR" "$HY2_CLIENTS_DIR"
-    hy2_seed_scripts_from_installer_dir
+    hy2_seed_scripts_from_installer_di
     ensure_hy2_scripts
     # shellcheck source=/dev/null
     source "$HY2_COMMON_SCRIPT_PATH"
@@ -5171,6 +5238,67 @@ menu_hy2_show_status() {
     fi
     echo ""
     run_manage_hy2 status || true
+}
+
+menu_hy2_export_singbox() {
+    if ! hy2_stack_ready; then
+        echo "$(ui_text hy2_not_installed)"
+        return 0
+    fi
+    ensure_hy2_scripts
+    local f cname count=0 pick="" up_in="" down_in="" mtu_in=""
+    local -a names=()
+    shopt -s nullglob
+    for f in "$HY2_CLIENTS_DIR"/*.meta; do
+        names+=("$(basename "$f" .meta)")
+    done
+    shopt -u nullglob
+    count=${#names[@]}
+    if [[ "$count" -eq 0 ]]; then
+        echo ""
+        echo "$(ui_text no_clients)"
+        return 0
+    fi
+    echo ""
+    echo "$(ui_text select_singbox)"
+    echo "0) All"
+    local i
+    for i in "${!names[@]}"; do
+        printf '%s) %s\n' "$((i+1))" "${names[$i]}"
+    done
+    local _sel_prompt
+    printf -v _sel_prompt "$(ui_text select_zero_n)" "$count"
+    until [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 0 && pick <= count )); do
+        read -rp "$_sel_prompt" pick < /dev/tty || return 0
+    done
+    read -rp "$(ui_text singbox_up_prompt)" up_in < /dev/tty || up_in=""
+    up_in="${up_in//[[:space:]]/}"
+    [[ -z "$up_in" ]] && up_in="30"
+    if ! [[ "$up_in" =~ ^[1-9][0-9]*$ ]]; then
+        log_warn "Invalid upload Mbps '$up_in'; using 30."
+        up_in="30"
+    fi
+    read -rp "$(ui_text singbox_down_prompt)" down_in < /dev/tty || down_in=""
+    down_in="${down_in//[[:space:]]/}"
+    [[ -z "$down_in" ]] && down_in="80"
+    if ! [[ "$down_in" =~ ^[1-9][0-9]*$ ]]; then
+        log_warn "Invalid download Mbps '$down_in'; using 80."
+        down_in="80"
+    fi
+    read -rp "$(ui_text singbox_mtu_prompt)" mtu_in < /dev/tty || mtu_in=""
+    mtu_in="${mtu_in//[[:space:]]/}"
+    [[ -z "$mtu_in" ]] && mtu_in="1350"
+    if ! { [[ "$mtu_in" =~ ^[0-9]+$ ]] && (( mtu_in >= 1280 && mtu_in <= 1500 )); }; then
+        log_warn "Invalid MTU '$mtu_in' (expected 1280-1500); using 1350."
+        mtu_in="1350"
+    fi
+    echo ""
+    if [[ "$pick" -eq 0 ]]; then
+        run_manage_hy2 singbox --all --up="$up_in" --down="$down_in" --mtu="$mtu_in" || true
+    else
+        cname="${names[$((pick-1))]}"
+        run_manage_hy2 singbox "$cname" --up="$up_in" --down="$down_in" --mtu="$mtu_in" || true
+    fi
 }
 
 # ==============================================================================
@@ -5536,6 +5664,7 @@ manageMenu() {
         _add_menu_item "$(_dynamic_label menu_xray_list)" xray_list
         _add_menu_item "$(_dynamic_label menu_xray_revoke)" xray_revoke
         _add_menu_item "$(_dynamic_label menu_xray_status)" xray_status
+        _add_menu_item "$(ui_text menu_xray_singbox)" xray_singbox
         _add_menu_item "$(ui_text menu_xray_sni_scan)" xray_sni_scan
         _add_menu_item "$(_dynamic_label menu_xray_reconfigure)" xray_reconfigure
         _add_menu_item "$(_dynamic_label menu_xray_uninstall)" xray_uninstall
@@ -5547,6 +5676,7 @@ manageMenu() {
         _add_menu_item "$(_dynamic_label menu_hy2_list)" hy2_list
         _add_menu_item "$(_dynamic_label menu_hy2_revoke)" hy2_revoke
         _add_menu_item "$(_dynamic_label menu_hy2_status)" hy2_status
+        _add_menu_item "$(ui_text menu_hy2_singbox)" hy2_singbox
         _add_menu_item "$(_dynamic_label menu_hy2_reconfigure)" hy2_reconfigure
         _add_menu_item "$(_dynamic_label menu_hy2_uninstall)" hy2_uninstall
     else
@@ -5582,6 +5712,7 @@ manageMenu() {
     xray_list) menu_xray_list_clients ;;
     xray_revoke) menu_xray_revoke_client ;;
     xray_status) menu_xray_show_status ;;
+    xray_singbox) menu_xray_export_singbox ;;
     xray_sni_scan) menu_xray_sni_scan ;;
     xray_uninstall) step_uninstall_xray ;;
     xray_reconfigure) step_reconfigure_xray ;;
@@ -5589,6 +5720,7 @@ manageMenu() {
     hy2_list) menu_hy2_list_clients ;;
     hy2_revoke) menu_hy2_revoke_client ;;
     hy2_status) menu_hy2_show_status ;;
+    hy2_singbox) menu_hy2_export_singbox ;;
     hy2_uninstall) step_uninstall_hy2 ;;
     hy2_reconfigure) step_reconfigure_hy2 ;;
     install_awg)
@@ -5627,7 +5759,7 @@ should_open_manage_menu() {
 }
 
 # First run on a clean server: ask which stack(s) to install instead of
-# silently defaulting to AmneziaWG. Skipped for non-interactive runs, for
+# silently defaulting to AmneziaWG. Skipped for non-interactive runs, fo
 # --force/--yes, and when an interrupted install is being resumed (the
 # state file pins the flow to AmneziaWG).
 should_prompt_stack() {
@@ -6069,6 +6201,7 @@ step_apply_updates() {
             xray_apply_config || log_warn "xray_apply_config failed (clients/config kept on disk)."
             update_repair_xray_dest
             update_repair_xray_cdn_port
+            xray_refresh_client_files >/dev/null || true
         fi
         _update_guard_service xray "$XRAY_CONF_JSON" "$xray_bak" "$xray_was" "Xray"
     fi
@@ -6085,6 +6218,7 @@ step_apply_updates() {
             hy2_load_config 2>/dev/null || true
             hy2_apply_config || log_warn "hy2_apply_config failed (clients/config kept on disk)."
             update_repair_hy2_cert
+            hy2_refresh_client_files >/dev/null || true
         fi
         _update_guard_service hysteria-server "$HY2_SERVER_YAML" "$hy2_bak" "$hy2_was" "Hysteria2"
     fi

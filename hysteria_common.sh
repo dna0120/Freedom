@@ -3,7 +3,7 @@
 # ==============================================================================
 # Shared function library for Hysteria2 (QUIC/UDP + optional Salamander OBFS)
 # Author: @dna0120
-# Version: 5.22.0
+# Version: 5.23.0
 # Date: 2026-12-03
 # Repository: https://github.com/dna0120/Freedom
 # ==============================================================================
@@ -15,7 +15,10 @@ HY2_SERVER_YAML="${HY2_SERVER_YAML:-/etc/hysteria/config.yaml}"
 HY2_BIN="${HY2_BIN:-/usr/local/bin/hysteria}"
 HY2_CERT_DIR="${HY2_CERT_DIR:-$HY2_DIR/certs}"
 HY2_STATS_PORT="${HY2_STATS_PORT:-9999}"
-HY2_COMMON_VERSION="5.22.0"
+HY2_SINGBOX_UP_MBPS="${HY2_SINGBOX_UP_MBPS:-30}"
+HY2_SINGBOX_DOWN_MBPS="${HY2_SINGBOX_DOWN_MBPS:-80}"
+HY2_SINGBOX_MTU="${HY2_SINGBOX_MTU:-1350}"
+HY2_COMMON_VERSION="5.23.0"
 
 _HY2_TEMP_FILES=()
 _HY2_TEMP_REGISTRY="${HY2_DIR}/.hy2_temp_registry.$$"
@@ -64,6 +67,12 @@ hy2_ensure_dirs() {
 
 hy2_acl_yaml_block() {
     if [[ "${HY2_ALLOW_PRIVATE:-0}" == "1" ]]; then
+        cat <<'ACL'
+
+acl:
+  inline:
+    - reject(198.18.0.0/15)
+ACL
         return 0
     fi
     cat <<'ACL'
@@ -75,6 +84,7 @@ acl:
     - reject(192.168.0.0/16)
     - reject(127.0.0.0/8)
     - reject(169.254.169.254/32)
+    - reject(198.18.0.0/15)
     - reject(::1/128)
     - reject(fc00::/7)
 ACL
@@ -118,6 +128,16 @@ hy2_yaml_escape() {
     s="${s//\\/\\\\}"
     s="${s//\"/\\\"}"
     printf '"%s"' "$s"
+}
+
+hy2_json_escape() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/}"
+    s="${s//$'\t'/\\t}"
+    printf '%s' "$s"
 }
 
 hy2_random_udp_port() {
@@ -307,7 +327,7 @@ hy2_render_server_config() {
     if [[ -n "${HY2_OBFS:-}" ]]; then
         obfs_block=$(cat <<OBFS
 obfs:
-  type: salamander
+  type: salamande
   salamander:
     password: $(hy2_yaml_escape "$HY2_OBFS")
 OBFS
@@ -421,7 +441,7 @@ EOF
     if [[ -n "${HY2_OBFS:-}" ]]; then
         cat >> "$tmp" <<EOF
 obfs:
-  type: salamander
+  type: salamande
   salamander:
     password: $(hy2_yaml_escape "$HY2_OBFS")
 EOF
@@ -430,7 +450,166 @@ EOF
     mv -f "$tmp" "$HY2_CLIENTS_DIR/${name}.yaml"
     printf '%s\n' "$link" > "$HY2_CLIENTS_DIR/${name}.url"
     chmod 600 "$HY2_CLIENTS_DIR/${name}.url"
+    hy2_write_singbox_client_file "$name" "$user" "$pass" >/dev/null || true
     printf '%s\n' "$link"
+}
+
+hy2_write_singbox_client_file() {
+    local name="$1" user="$2" pass="$3"
+    local up_mbps="${4:-${HY2_SINGBOX_UP_MBPS:-30}}"
+    local down_mbps="${5:-${HY2_SINGBOX_DOWN_MBPS:-80}}"
+    local mtu="${6:-${HY2_SINGBOX_MTU:-1350}}"
+    local host sni insecure_json obfs_block tmp out_file
+
+    [[ "$up_mbps" =~ ^[1-9][0-9]*$ ]] || { log_error "Invalid upload bandwidth (Mbps): $up_mbps"; return 1; }
+    [[ "$down_mbps" =~ ^[1-9][0-9]*$ ]] || { log_error "Invalid download bandwidth (Mbps): $down_mbps"; return 1; }
+    [[ "$mtu" =~ ^[0-9]+$ ]] && (( mtu >= 1280 && mtu <= 1500 )) || { log_error "Invalid sing-box MTU (1280-1500): $mtu"; return 1; }
+
+    host="$(hy2_get_public_ip 2>/dev/null || true)"
+    [[ -n "$host" ]] || host="${HY2_ENDPOINT:-127.0.0.1}"
+    [[ -n "${HY2_DOMAIN:-}" && "${HY2_INSECURE:-1}" == "0" ]] && host="$HY2_DOMAIN"
+    sni="${HY2_SNI:-$host}"
+    if [[ "${HY2_INSECURE:-1}" == "1" ]]; then
+        insecure_json="true"
+    else
+        insecure_json="false"
+    fi
+
+    obfs_block=""
+    if [[ -n "${HY2_OBFS:-}" ]]; then
+        obfs_block=$(cat <<EOF
+      "obfs": {
+        "type": "salamander",
+        "password": "$(hy2_json_escape "$HY2_OBFS")"
+      },
+EOF
+)
+        obfs_block+=$'\n'
+    fi
+
+    out_file="$HY2_CLIENTS_DIR/${name}-singbox.json"
+    tmp="$(hy2_mktemp "$HY2_CLIENTS_DIR")" || return 1
+    cat > "$tmp" <<EOF
+{
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "tag": "remote",
+        "type": "https",
+        "server": "1.1.1.1",
+        "path": "/dns-query",
+        "detour": "proxy"
+      },
+      {
+        "tag": "fakeip",
+        "type": "fakeip",
+        "inet4_range": "198.18.0.0/15"
+      }
+    ],
+    "rules": [
+      {
+        "query_type": [
+          "A",
+          "AAAA"
+        ],
+        "server": "fakeip"
+      }
+    ],
+    "final": "remote",
+    "strategy": "ipv4_only"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "address": [
+        "172.19.0.1/30"
+      ],
+      "mtu": ${mtu},
+      "auto_route": true,
+      "strict_route": true,
+      "stack": "gvisor"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "hysteria2",
+      "tag": "proxy",
+      "server": "$(hy2_json_escape "$host")",
+      "server_port": ${HY2_PORT},
+      "up_mbps": ${up_mbps},
+      "down_mbps": ${down_mbps},
+      "password": "$(hy2_json_escape "${user}:${pass}")",
+${obfs_block}      "tls": {
+        "enabled": true,
+        "server_name": "$(hy2_json_escape "$sni")",
+        "insecure": ${insecure_json}
+      }
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff",
+        "timeout": "300ms"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        "protocol": "quic",
+        "action": "reject"
+      },
+      {
+        "network": "udp",
+        "port": 443,
+        "action": "reject"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct"
+      }
+    ],
+    "final": "proxy",
+    "auto_detect_interface": true
+  },
+  "experimental": {
+    "cache_file": {
+      "enabled": true,
+      "store_fakeip": true
+    }
+  }
+}
+EOF
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$out_file"
+}
+
+hy2_export_singbox() {
+    local name="$1"
+    local up_mbps="${2:-${HY2_SINGBOX_UP_MBPS:-30}}"
+    local down_mbps="${3:-${HY2_SINGBOX_DOWN_MBPS:-80}}"
+    local mtu="${4:-${HY2_SINGBOX_MTU:-1350}}"
+    local user pass
+    hy2_valid_name "$name" || { log_error "Invalid client name"; return 1; }
+    hy2_client_exists "$name" || { log_error "Client '$name' not found"; return 1; }
+    hy2_load_config || { log_error "Hysteria2 is not configured"; return 1; }
+    # shellcheck source=/dev/null
+    source "$HY2_CLIENTS_DIR/${name}.meta"
+    user="${HY2_CLIENT_USER:-$name}"
+    pass="${HY2_CLIENT_PASS:-}"
+    [[ -n "$pass" ]] || { log_error "Missing credentials for client '$name'"; return 1; }
+    hy2_write_singbox_client_file "$name" "$user" "$pass" "$up_mbps" "$down_mbps" "$mtu" || return 1
+    printf '%s\n' "$HY2_CLIENTS_DIR/${name}-singbox.json"
 }
 
 hy2_client_exists() {
@@ -478,6 +657,7 @@ hy2_remove_client() {
     hy2_client_exists "$name" || { log_error "Client '$name' not found"; return 1; }
     rm -f "$HY2_CLIENTS_DIR/${name}.meta" \
           "$HY2_CLIENTS_DIR/${name}.yaml" \
+          "$HY2_CLIENTS_DIR/${name}-singbox.json" \
           "$HY2_CLIENTS_DIR/${name}.url" \
           "$HY2_CLIENTS_DIR/${name}.png"
     hy2_load_config || return 1
@@ -485,7 +665,7 @@ hy2_remove_client() {
 }
 
 hy2_list_clients() {
-    local f name user
+    local f name use
     shopt -s nullglob
     for f in "$HY2_CLIENTS_DIR"/*.meta; do
         name="$(basename "$f" .meta)"
@@ -599,7 +779,7 @@ def strip_port(addr: str) -> str:
             addr = parts[0]
     if addr.startswith("::ffff:"):
         addr = addr[7:]
-    return addr
+    return add
 
 clients = []
 for line in clients_raw.splitlines():

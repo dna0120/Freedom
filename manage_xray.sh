@@ -7,11 +7,11 @@ fi
 # ==============================================================================
 # Xray (VLESS + REALITY / CDN) peer management
 # Author: @dna0120
-# Version: 5.21.2
+# Version: 5.23.0
 # Repository: https://github.com/dna0120/Freedom
 # ==============================================================================
 
-SCRIPT_VERSION="5.21.2"
+SCRIPT_VERSION="5.23.0"
 set -o pipefail
 XRAY_DIR="/root/xray"
 XRAY_CONFIG_FILE="$XRAY_DIR/xraysetup_cfg.init"
@@ -25,6 +25,8 @@ AUTO_YES=0
 COMMAND=""
 CLIENT_NAME=""
 CLIENT_PROTO="vision"
+SB_MTU=""
+SB_ALL=0
 
 _manage_cleaned=0
 _manage_cleanup() {
@@ -75,6 +77,7 @@ Commands:
   add <name> [--proto=vision|xhttp|grpc|cdn-xhttp|cdn-grpc]
   list
   remove <name>
+  singbox <name|--all> [--mtu=<bytes>]
   status|check
   check-sni
   discover-sni   # Reality-SNI-Finder nearby scan → verify → candidate pool
@@ -82,6 +85,8 @@ Commands:
   reconfigure
 
 Options:
+  --mtu=<bytes> sing-box TUN MTU 1280-1500 (optional)
+  --all         Export sing-box config for all compatible clients
   -y, --yes     Skip confirmations
   --no-color    Disable colors
 EOF
@@ -89,9 +94,11 @@ EOF
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        add|list|remove|status|check|check-sni|discover-sni|add-sni|reconfigure)
+        add|list|remove|singbox|status|check|check-sni|discover-sni|add-sni|reconfigure)
             COMMAND="$1" ;;
         --proto=*) CLIENT_PROTO="${1#*=}" ;;
+        --mtu=*) SB_MTU="${1#*=}" ;;
+        --all) SB_ALL=1 ;;
         --yes|-y) AUTO_YES=1 ;;
         --no-color) NO_COLOR=1 ;;
         --help|-h) usage; exit 0 ;;
@@ -133,6 +140,7 @@ case "$COMMAND" in
             cdn-grpc|5) CLIENT_PROTO="cdn-grpc" ;;
             *) die "Invalid --proto='$CLIENT_PROTO' (vision|xhttp|grpc|cdn-xhttp|cdn-grpc)" ;;
         esac
+        [[ -n "$SB_MTU" ]] && export XRAY_SINGBOX_MTU="$SB_MTU"
         mkdir -p "$XRAY_CLIENTS_DIR"
         exec 9>"$XRAY_DIR/.xray_config.lock"
         flock -w 60 9 || die "Could not lock $XRAY_DIR/.xray_config.lock"
@@ -149,6 +157,11 @@ case "$COMMAND" in
         echo "Protocol: $CLIENT_PROTO"
         echo "UUID:     $(awk -F= '/XRAY_CLIENT_UUID/{print $2}' "$XRAY_CLIENTS_DIR/${CLIENT_NAME}.meta")"
         echo "JSON:     $XRAY_CLIENTS_DIR/${CLIENT_NAME}.json"
+        if [[ -f "$XRAY_CLIENTS_DIR/${CLIENT_NAME}-singbox.json" ]]; then
+            echo "sing-box: $XRAY_CLIENTS_DIR/${CLIENT_NAME}-singbox.json"
+        elif [[ "$CLIENT_PROTO" == "xhttp" || "$CLIENT_PROTO" == "cdn-xhttp" ]]; then
+            echo "sing-box: skipped ($CLIENT_PROTO is not supported by sing-box)"
+        fi
         echo "Link:"
         echo "$link"
         echo ""
@@ -176,6 +189,40 @@ case "$COMMAND" in
         xray_remove_client "$CLIENT_NAME" || die "Failed to revoke '$CLIENT_NAME'"
         flock -u 9
         log "Revoked Xray client '$CLIENT_NAME'"
+        ;;
+    singbox)
+        xray_load_config || die "Xray is not configured"
+        if [[ "$SB_ALL" -eq 1 || "$CLIENT_NAME" == "all" ]]; then
+            total=0
+            exported=0
+            shopt -s nullglob
+            for f in "$XRAY_CLIENTS_DIR"/*.meta; do
+                total=$((total + 1))
+                cname="$(basename "$f" .meta)"
+                rc=0
+                out_path="$(xray_export_singbox "$cname" "${SB_MTU:-}")" || rc=$?
+                if [[ "$rc" -eq 0 ]]; then
+                    echo "sing-box: $out_path"
+                    exported=$((exported + 1))
+                elif [[ "$rc" -ne 2 ]]; then
+                    die "Failed to export sing-box config for '$cname'"
+                fi
+            done
+            shopt -u nullglob
+            [[ "$total" -gt 0 ]] || die "No Xray clients found."
+            echo "Exported $exported sing-box config(s) out of $total client(s)."
+        else
+            [[ -n "$CLIENT_NAME" ]] || die "Usage: manage_xray.sh singbox <name|--all> [--mtu=<bytes>]"
+            rc=0
+            out_path="$(xray_export_singbox "$CLIENT_NAME" "${SB_MTU:-}")" || rc=$?
+            if [[ "$rc" -eq 0 ]]; then
+                echo "sing-box: $out_path"
+            elif [[ "$rc" -eq 2 ]]; then
+                exit 2
+            else
+                die "Failed to export sing-box config for '$CLIENT_NAME'"
+            fi
+        fi
         ;;
     status|check)
         xray_status
