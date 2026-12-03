@@ -3,8 +3,8 @@
 # ==============================================================================
 # Shared function library for Hysteria2 (QUIC/UDP + optional Salamander OBFS)
 # Author: @dna0120
-# Version: 5.21.2
-# Date: 2026-08-14
+# Version: 5.22.0
+# Date: 2026-12-03
 # Repository: https://github.com/dna0120/Freedom
 # ==============================================================================
 
@@ -14,7 +14,8 @@ HY2_CLIENTS_DIR="${HY2_CLIENTS_DIR:-$HY2_DIR/clients}"
 HY2_SERVER_YAML="${HY2_SERVER_YAML:-/etc/hysteria/config.yaml}"
 HY2_BIN="${HY2_BIN:-/usr/local/bin/hysteria}"
 HY2_CERT_DIR="${HY2_CERT_DIR:-$HY2_DIR/certs}"
-HY2_COMMON_VERSION="5.21.2"
+HY2_STATS_PORT="${HY2_STATS_PORT:-9999}"
+HY2_COMMON_VERSION="5.22.0"
 
 _HY2_TEMP_FILES=()
 _HY2_TEMP_REGISTRY="${HY2_DIR}/.hy2_temp_registry.$$"
@@ -260,6 +261,8 @@ export HY2_OBFS='${HY2_OBFS:-}'
 export HY2_MASQUERADE='${HY2_MASQUERADE:-https://www.microsoft.com/}'
 export HY2_ENDPOINT='${HY2_ENDPOINT:-}'
 export HY2_ALLOW_PRIVATE=${HY2_ALLOW_PRIVATE:-0}
+export HY2_STATS_PORT=${HY2_STATS_PORT:-9999}
+export HY2_STATS_SECRET='${HY2_STATS_SECRET:-}'
 EOF
     chmod 600 "$tmp"
     mv -f "$tmp" "$HY2_CONFIG_FILE"
@@ -273,6 +276,7 @@ hy2_load_config() {
     : "${HY2_TLS_CERT:=}" "${HY2_TLS_KEY:=}" "${HY2_INSECURE:=1}"
     : "${HY2_OBFS:=}" "${HY2_MASQUERADE:=https://www.microsoft.com/}" "${HY2_ENDPOINT:=}"
     : "${HY2_ALLOW_PRIVATE:=0}"
+    : "${HY2_STATS_PORT:=9999}" "${HY2_STATS_SECRET:=}"
 }
 
 hy2_userpass_yaml() {
@@ -309,8 +313,14 @@ obfs:
 OBFS
 )
     fi
-    local acl_block
+    local acl_block stats_port
     acl_block="$(hy2_acl_yaml_block)"
+    stats_port="${HY2_STATS_PORT:-9999}"
+    [[ "$stats_port" =~ ^[1-9][0-9]{0,4}$ ]] && (( stats_port <= 65535 )) || stats_port=9999
+    if [[ -z "${HY2_STATS_SECRET:-}" ]]; then
+        HY2_STATS_SECRET="$(hy2_rand_password | tr -d '\n')"
+        [[ -f "$HY2_CONFIG_FILE" ]] && hy2_save_config || true
+    fi
     tmp="$(hy2_mktemp "$(dirname "$HY2_SERVER_YAML")")" || return 1
     cat > "$tmp" <<EOF
 listen: :${HY2_PORT}
@@ -326,6 +336,10 @@ ${users_block}
 
 ${obfs_block}
 ${acl_block}
+
+trafficStats:
+  listen: 127.0.0.1:${stats_port}
+  secret: $(hy2_yaml_escape "$HY2_STATS_SECRET")
 
 masquerade:
   type: proxy
@@ -494,15 +508,250 @@ hy2_maybe_close_ufw() {
     [[ -n "${HY2_PORT:-}" ]] && ufw delete allow "${HY2_PORT}/udp" >/dev/null 2>&1 || true
 }
 
+_hy2_status_metrics() {
+    local stats_port="${HY2_STATS_PORT:-9999}"
+    local stats_secret="${HY2_STATS_SECRET:-}"
+    local api_active=0 obfs_enabled=0
+    local clients_tmp traffic_tmp online_tmp journal_tmp
+
+    [[ -n "${HY2_OBFS:-}" ]] && obfs_enabled=1
+
+    clients_tmp="$(hy2_mktemp)" || return 1
+    traffic_tmp="$(hy2_mktemp)" || return 1
+    online_tmp="$(hy2_mktemp)" || return 1
+    journal_tmp="$(hy2_mktemp)" || return 1
+    : > "$clients_tmp"
+    : > "$traffic_tmp"
+    : > "$online_tmp"
+    : > "$journal_tmp"
+
+    hy2_list_clients > "$clients_tmp"
+
+    if systemctl is-active --quiet hysteria-server 2>/dev/null && command -v ss >/dev/null 2>&1; then
+        if ss -lnt 2>/dev/null | grep -qE "127\.0\.0\.1:${stats_port}[[:space:]]"; then
+            api_active=1
+        fi
+    fi
+
+    if [[ -z "$stats_secret" && -r "$HY2_SERVER_YAML" ]]; then
+        stats_secret="$(awk '/^trafficStats:/{f=1;next} f && /^[[:space:]]+secret:/{sub(/^[[:space:]]+secret:[[:space:]]*/,""); gsub(/^"|"$|\r/,""); print; exit} f && /^[^[:space:]]/{f=0}' "$HY2_SERVER_YAML" 2>/dev/null || true)"
+    fi
+
+    if [[ "$api_active" -eq 1 ]] && command -v curl >/dev/null 2>&1; then
+        curl -fsS --max-time 2 -H "Authorization: ${stats_secret}" "http://127.0.0.1:${stats_port}/traffic" > "$traffic_tmp" 2>/dev/null || true
+        curl -fsS --max-time 2 -H "Authorization: ${stats_secret}" "http://127.0.0.1:${stats_port}/online" > "$online_tmp" 2>/dev/null || true
+    fi
+
+    if command -v journalctl >/dev/null 2>&1; then
+        journalctl -u hysteria-server -n 2000 --output=short-unix --no-pager > "$journal_tmp" 2>/dev/null || true
+    fi
+
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$api_active" "$obfs_enabled" "$clients_tmp" "$traffic_tmp" "$online_tmp" "$journal_tmp" <<'PY'
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+def read_text_file(p: str) -> str:
+    path = Path(p)
+    return path.read_text(encoding="utf-8", errors="ignore") if path.is_file() else ""
+
+api_active = sys.argv[1] == "1"
+obfs_enabled = sys.argv[2] == "1"
+clients_raw = read_text_file(sys.argv[3])
+traffic_raw = read_text_file(sys.argv[4])
+online_raw = read_text_file(sys.argv[5])
+journal_raw = read_text_file(sys.argv[6])
+
+def fmt_bytes(n: int) -> str:
+    val = float(max(0, n))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if val < 1024.0 or unit == "TB":
+            return f"{int(val)} B" if unit == "B" else f"{val:.1f} {unit}"
+        val /= 1024.0
+    return f"{n} B"
+
+def fmt_ago(ts: float, now: float) -> str:
+    if ts <= 0:
+        return "never"
+    diff = max(0, int(now - ts))
+    if diff < 60:
+        return f"{diff}s ago"
+    if diff < 3600:
+        return f"{diff // 60}m ago"
+    if diff < 86400:
+        h = diff // 3600
+        m = (diff % 3600) // 60
+        return f"{h}h {m}m ago"
+    d = diff // 86400
+    h = (diff % 86400) // 3600
+    return f"{d}d {h}h ago"
+
+def strip_port(addr: str) -> str:
+    addr = addr.strip()
+    if addr.startswith("["):
+        addr = addr.rsplit("]:", 1)[0].lstrip("[")
+    else:
+        parts = addr.rsplit(":", 1)
+        if len(parts) == 2 and parts[1].isdigit():
+            addr = parts[0]
+    if addr.startswith("::ffff:"):
+        addr = addr[7:]
+    return addr
+
+clients = []
+for line in clients_raw.splitlines():
+    if not line.strip():
+        continue
+    parts = line.split("\t")
+    name = parts[0]
+    user = parts[1] if len(parts) > 1 and parts[1] else name
+    clients.append({"name": name, "user": user})
+
+traffic_map = {}
+if traffic_raw.strip():
+    try:
+        tdata = json.loads(traffic_raw)
+        if isinstance(tdata, dict):
+            traffic_map = tdata
+    except Exception:
+        pass
+
+online_map = {}
+if online_raw.strip():
+    try:
+        odata = json.loads(online_raw)
+        if isinstance(odata, dict):
+            online_map = odata
+    except Exception:
+        pass
+
+last_ip = {}
+last_ts = {}
+active_addrs = {}
+j_re = re.compile(r"^(\d+(?:\.\d+)?)\s+\S+\s+hysteria\[\d+\]:\s*(.*)$")
+for line in journal_raw.splitlines():
+    m = j_re.match(line.strip())
+    if not m:
+        continue
+    ts = float(m.group(1))
+    msg = m.group(2)
+    if "server up and running" in msg:
+        active_addrs.clear()
+        continue
+    bidx = msg.find("{")
+    if bidx == -1:
+        continue
+    try:
+        obj = json.loads(msg[bidx:])
+    except Exception:
+        continue
+    if not isinstance(obj, dict) or "id" not in obj:
+        continue
+    uid = str(obj["id"])
+    addr = str(obj.get("addr", "") or "")
+    ip = strip_port(addr) if addr else ""
+    if ip and ts >= last_ts.get(uid, 0.0):
+        last_ts[uid] = ts
+        last_ip[uid] = ip
+    if "client connected" in msg and addr:
+        active_addrs.setdefault(uid, {})[addr] = ip
+    elif "client disconnected" in msg and addr:
+        active_addrs.get(uid, {}).pop(addr, None)
+
+proto_label = "Hysteria2+Salamander" if obfs_enabled else "Hysteria2"
+now = time.time()
+online_users = 0
+total_sessions = 0
+rows = []
+
+for c in clients:
+    cname = c["name"]
+    uid = c["user"]
+    if api_active:
+        sess = int(online_map.get(uid, 0) or 0)
+        is_online = sess > 0
+        if not is_online:
+            active_addrs.pop(uid, None)
+    else:
+        sess = len(active_addrs.get(uid, {}))
+        is_online = sess > 0
+
+    if is_online:
+        online_users += 1
+        total_sessions += sess
+
+    oips = list(dict.fromkeys(ip for ip in active_addrs.get(uid, {}).values() if ip))
+    if is_online and oips:
+        ip_disp = ", ".join(oips[:3]) + (f" (+{len(oips)-3})" if len(oips) > 3 else "")
+    elif uid in last_ip:
+        ip_disp = f"{last_ip[uid]} (last)"
+    else:
+        ip_disp = "-"
+
+    ts_val = last_ts.get(uid, 0.0)
+    if api_active:
+        tentry = traffic_map.get(uid) or {}
+        up_b = int(tentry.get("tx", 0) or 0)
+        dn_b = int(tentry.get("rx", 0) or 0)
+        traf_disp = f"{fmt_bytes(up_b)} / {fmt_bytes(dn_b)}"
+    else:
+        traf_disp = "n/a"
+
+    rows.append((
+        cname,
+        proto_label,
+        "YES" if is_online else "no",
+        str(sess),
+        ip_disp,
+        fmt_ago(ts_val, now),
+        traf_disp,
+    ))
+
+print(f"Clients: {len(clients)} (Online: {online_users}, Active sessions: {total_sessions})")
+if api_active:
+    tot_up = sum(int((v or {}).get("tx", 0) or 0) for v in traffic_map.values() if isinstance(v, dict))
+    tot_dn = sum(int((v or {}).get("rx", 0) or 0) for v in traffic_map.values() if isinstance(v, dict))
+    print(f"Traffic (since restart): UP {fmt_bytes(tot_up)} / DOWN {fmt_bytes(tot_dn)}")
+else:
+    print("Stats API: inactive (run reconfigure or --update to enable per-client traffic & online stats)")
+
+if rows:
+    print("")
+    headers = ("CLIENT", "PROTO", "ONLINE", "SESSIONS", "IP(S)", "LAST SEEN", "TRAFFIC (UP / DOWN)")
+    widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
+    fmt = "  ".join(f"{{:<{w}}}" for w in widths)
+    print(fmt.format(*headers))
+    print("  ".join("-" * w for w in widths))
+    for r in rows:
+        print(fmt.format(*r))
+PY
+    else
+        local n
+        n="$(sed '/^$/d' "$clients_tmp" | wc -l | tr -d ' ')"
+        echo "Clients: ${n}"
+        [[ -s "$clients_tmp" ]] && cat "$clients_tmp"
+    fi
+}
+
 hy2_status() {
-    local n=0
+    local stats_port="${HY2_STATS_PORT:-9999}"
+    local since=""
     echo "Hysteria binary: ${HY2_BIN} $( [[ -x $HY2_BIN ]] && echo OK || echo MISSING )"
     if systemctl is-active --quiet hysteria-server 2>/dev/null; then
-        echo "Service: running"
+        since="$(systemctl show -p ActiveEnterTimestamp --value hysteria-server 2>/dev/null || true)"
+        if [[ -n "$since" ]]; then
+            echo "Service: running (since ${since})"
+        else
+            echo "Service: running"
+        fi
     else
         echo "Service: NOT running"
     fi
     if hy2_load_config; then
+        stats_port="${HY2_STATS_PORT:-9999}"
         echo "UDP port: ${HY2_PORT}"
         echo "SNI: ${HY2_SNI}"
         echo "Domain: ${HY2_DOMAIN:-none}"
@@ -516,9 +765,11 @@ hy2_status() {
     else
         echo "Config: not found ($HY2_CONFIG_FILE)"
     fi
-    n="$(hy2_list_clients | wc -l | tr -d ' ')"
-    echo "Clients: ${n}"
+    _hy2_status_metrics
     if command -v ss >/dev/null 2>&1 && [[ -n "${HY2_PORT:-}" ]]; then
-        ss -lun | grep -E ":${HY2_PORT}" || true
+        echo ""
+        echo "Listening sockets:"
+        ss -lun | grep -E ":${HY2_PORT}[[:space:]]" || true
+        ss -lnt | grep -E "127\.0\.0\.1:${stats_port}[[:space:]]" || true
     fi
 }
