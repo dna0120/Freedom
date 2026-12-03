@@ -3,7 +3,7 @@
 # ==============================================================================
 # Shared function library for Hysteria2 (QUIC/UDP + optional Salamander OBFS)
 # Author: @dna0120
-# Version: 5.23.0
+# Version: 5.23.1
 # Date: 2026-12-03
 # Repository: https://github.com/dna0120/Freedom
 # ==============================================================================
@@ -18,7 +18,7 @@ HY2_STATS_PORT="${HY2_STATS_PORT:-9999}"
 HY2_SINGBOX_UP_MBPS="${HY2_SINGBOX_UP_MBPS:-30}"
 HY2_SINGBOX_DOWN_MBPS="${HY2_SINGBOX_DOWN_MBPS:-80}"
 HY2_SINGBOX_MTU="${HY2_SINGBOX_MTU:-1350}"
-HY2_COMMON_VERSION="5.23.0"
+HY2_COMMON_VERSION="5.23.1"
 
 _HY2_TEMP_FILES=()
 _HY2_TEMP_REGISTRY="${HY2_DIR}/.hy2_temp_registry.$$"
@@ -327,7 +327,7 @@ hy2_render_server_config() {
     if [[ -n "${HY2_OBFS:-}" ]]; then
         obfs_block=$(cat <<OBFS
 obfs:
-  type: salamande
+  type: salamander
   salamander:
     password: $(hy2_yaml_escape "$HY2_OBFS")
 OBFS
@@ -441,7 +441,7 @@ EOF
     if [[ -n "${HY2_OBFS:-}" ]]; then
         cat >> "$tmp" <<EOF
 obfs:
-  type: salamande
+  type: salamander
   salamander:
     password: $(hy2_yaml_escape "$HY2_OBFS")
 EOF
@@ -665,7 +665,7 @@ hy2_remove_client() {
 }
 
 hy2_list_clients() {
-    local f name use
+    local f name user
     shopt -s nullglob
     for f in "$HY2_CLIENTS_DIR"/*.meta; do
         name="$(basename "$f" .meta)"
@@ -779,7 +779,7 @@ def strip_port(addr: str) -> str:
             addr = parts[0]
     if addr.startswith("::ffff:"):
         addr = addr[7:]
-    return add
+    return addr
 
 clients = []
 for line in clients_raw.splitlines():

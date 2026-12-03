@@ -5,7 +5,7 @@
 #   - VLESS + REALITY: Vision / XHTTP / gRPC
 #   - Optional CDN front: XHTTP+TLS / gRPC+TLS (domain + cert, Cloudflare-friendly)
 # Author: @dna0120
-# Version: 5.23.0
+# Version: 5.23.1
 # Date: 2026-12-03
 # Repository: https://github.com/dna0120/Freedom
 # ==============================================================================
@@ -19,7 +19,7 @@ XRAY_CERT_DIR="${XRAY_CERT_DIR:-$XRAY_DIR/certs}"
 XRAY_SNI_CANDIDATES_FILE="${XRAY_SNI_CANDIDATES_FILE:-$XRAY_DIR/sni_candidates.txt}"
 XRAY_API_PORT="${XRAY_API_PORT:-10085}"
 XRAY_SINGBOX_MTU="${XRAY_SINGBOX_MTU:-}"
-XRAY_COMMON_VERSION="5.23.0"
+XRAY_COMMON_VERSION="5.23.1"
 
 _XRAY_TEMP_FILES=()
 _XRAY_TEMP_REGISTRY="${XRAY_DIR}/.xray_temp_registry.$$"
@@ -388,7 +388,7 @@ xray_import_sni_file() {
     (( added > 0 || pq + bad + skipped > 0 ))
 }
 
-# Discover nearby HTTPS domains with Reality-SNI-Finde
+# Discover nearby HTTPS domains with Reality-SNI-Finder
 # (https://github.com/ShatakVPN/Reality-SNI-Finder), then keep only those that
 # Freedom's live REALITY checks accept. Scanning neighbor /24s may violate a
 # host's AUP — we use conservative defaults and require an explicit opt-in.
@@ -1646,7 +1646,7 @@ def strip_port(addr: str) -> str:
             addr = parts[0]
     if addr.startswith("::ffff:"):
         addr = addr[7:]
-    return add
+    return addr
 
 clients = []
 for line in clients_raw.splitlines():

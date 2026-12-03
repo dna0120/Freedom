@@ -19,7 +19,7 @@ fi
 set -o pipefail
 SCRIPT_VERSION="6.6.0"
 # Freedom's own release counter; SCRIPT_VERSION tracks the AmneziaWG upstream.
-FREEDOM_VERSION="1.3.39"
+FREEDOM_VERSION="1.3.40"
 UPSTREAM_AWG_PIN="v6.6.0"
 UPSTREAM_AWG_REPO="bivlked/amneziawg-installer"
 
@@ -64,9 +64,9 @@ HY2_MANAGE_SCRIPT_PATH="$HY2_DIR/manage_hysteria.sh"
 # Format: sha256sum output (hex, 64 chars).
 COMMON_SCRIPT_SHA256="188ddde3c587185b593085fbd2c78060192ad076e94a7046e6c72b7f60122e36"
 MANAGE_SCRIPT_SHA256="28b14aa442e76fb99aefee84c3d24ebbd99168e41d2c1baebae8d9c753131aee"
-XRAY_COMMON_SCRIPT_SHA256="a3162bb9bdf852cd2c87c6059df532a38052b55c78091c4530782658dd3b19e1"
+XRAY_COMMON_SCRIPT_SHA256="b1b37313a2ab3ef79fd4c2e6abd39a5e9ef2dab1b0567a8f2367c3e5fc663f2b"
 XRAY_MANAGE_SCRIPT_SHA256="59c93d5722a915d73459d19f5affb69ea805054f1dcf15358b8ff0b62eac923a"
-HY2_COMMON_SCRIPT_SHA256="2c4a0baba13d1a4ef65975aa581c0557287e1e8fc7441f1f98562fe5a6fc0a58"
+HY2_COMMON_SCRIPT_SHA256="c30b860ba67af0ef9d68c86d0b75c8e3aa8306415fb583932cc9956ed409475e"
 HY2_MANAGE_SCRIPT_SHA256="04e18c23b6c0199313a4754b6a1273bb5513c1f41e245f1f502ca7a8026a5784"
 
 # CLI flags
@@ -895,7 +895,7 @@ apt_update_tolerant() {
 #   apt update + attempt 3 (last). After the third fail we return 1.
 #   Total wait between attempts is about 1.5 minutes.
 #
-#   The 1800s delay cap guards against arithmetic overflow if the helpe
+#   The 1800s delay cap guards against arithmetic overflow if the helper
 #   is ever called with a very large max.
 # ==============================================================================
 apt_wait_for_ppa_package() {
@@ -1163,7 +1163,7 @@ request_reboot() {
     # compare it with the current boot_id — if they match, the user did
     # not reboot, which means apt full-upgrade staged a new kernel on
     # disk but the running kernel is still the old one. DKMS would build
-    # the module against the old kernel and modprobe would fail afte
+    # the module against the old kernel and modprobe would fail after
     # the next reboot. Fail fast instead.
     if [[ "$next_step" == "2" ]] && [[ -r /proc/sys/kernel/random/boot_id ]]; then
         if cat /proc/sys/kernel/random/boot_id > "$AWG_DIR/.boot_id_before_step2" 2>/dev/null; then
@@ -1267,7 +1267,7 @@ check_kernel_version() {
     # The AmneziaWG 2.0 module is built via DKMS against the host kernel. On
     # kernels older than 5.15 (Ubuntu < 22.04, e.g. 5.4 on 20.04) the build
     # usually fails at step 2 with an opaque package-failure. Warn EXPLICITLY and
-    # early, before updates and reboots (issue #163). Not a die: on some olde
+    # early, before updates and reboots (issue #163). Not a die: on some older
     # kernels the module still builds (HWE and such), so WARN + confirm.
     local kver kmaj kmin
     kver=$(uname -r)
@@ -1346,7 +1346,7 @@ install_packages() {
         # C4: a hard apt_update_tolerant failure (GPG / binary-repo network / OOM)
         # is NOT source noise but a real error; continuing on a stale cache is not
         # safe (contract line ~138, same as callers 1975/2108). die aborts the
-        # install, so _APT_UPDATED=1 is set only on success - otherwise a late
+        # install, so _APT_UPDATED=1 is set only on success - otherwise a later
         # install_packages call in this session would silently skip the update.
         apt_update_tolerant || die "apt update error."
         _APT_UPDATED=1
@@ -1354,14 +1354,14 @@ install_packages() {
     if ! DEBIAN_FRONTEND=noninteractive apt install -y "${to_install[@]}"; then
         # v5.13.0: typical failure on 25.10/26.04 after an in-place upgrade
         # from 24.04 — the amneziawg-dkms postinst runs `dkms autoinstall`
-        # which iterates over ALL kernels in /lib/modules/. The leftove
+        # which iterates over ALL kernels in /lib/modules/. The leftover
         # 6.8.x headers were compiled with gcc-13, but 25.10 ships only
         # gcc-15 by default → autoinstall fails, dpkg leaves the dependent
         # amneziawg-tools / amneziawg unconfigured. Force-build the module
         # for the running kernel only and finish with dpkg --configure -a.
         if printf '%s\n' "${to_install[@]}" | grep -qx "amneziawg-dkms"; then
             log_warn "apt install did not complete — trying a DKMS build for the running kernel $(uname -r) only..."
-            local _mve
+            local _mver
             _mver="$(ls /var/lib/dkms/amneziawg/ 2>/dev/null | head -n1)"
             if [[ -n "$_mver" ]] \
                && dkms install -m amneziawg -v "$_mver" -k "$(uname -r)" --force \
@@ -1729,7 +1729,7 @@ _apply_isolation_to_allowed_ips() {
 
 # Server-name validation for the vpn:// URI (D#180): the description field is
 # shown in the Amnezia app after import. The constraints follow from storage
-# in awgsetup_cfg.init (the '...' wrapper) and JSON embedding: no quotes o
+# in awgsetup_cfg.init (the '...' wrapper) and JSON embedding: no quotes or
 # backslash, no control characters (the whole [[:cntrl:]] class: an ESC from
 # arrow keys in interactive input would break the JSON - je() does not escape
 # controls), no leading/trailing spaces (the client would show a visually
@@ -2151,7 +2151,7 @@ cleanup_system() {
     fi
 
     # cloud-init: remove only if NOT managing network
-    # Conservative approach: check cloud-init markers first, then rendere
+    # Conservative approach: check cloud-init markers first, then renderer
     if dpkg-query -W -f='${Status}' cloud-init 2>/dev/null | grep -q "ok installed"; then
         local cloud_manages_network=0
         # Check cloud-init markers (priority — safety)
@@ -2339,7 +2339,7 @@ SYSEOF
         modprobe tcp_bbr >/dev/null 2>&1 || true
         cat >> "$f" << SYSEOF
 net.core.default_qdisc = fq
-net.ipv4.tcp_congestion_control = bb
+net.ipv4.tcp_congestion_control = bbr
 SYSEOF
     fi
     sysctl -p "$f" >/dev/null 2>&1 || log_warn "sysctl -p error"
@@ -2502,7 +2502,7 @@ detect_ssh_ports() {
         fi
     fi
 
-    # Validate (decimal 1-65535, 10# guards against octal) + dedup preserving orde
+    # Validate (decimal 1-65535, 10# guards against octal) + dedup preserving order
     for p in $ports; do
         if [[ "$p" =~ ^[0-9]+$ ]]; then
             pp=$((10#$p))
@@ -2540,7 +2540,7 @@ setup_improved_firewall() {
     log "SSH port(s) for the UFW rule: ${ssh_ports}"
 
     # Port change on reinstall: delete the old port's rule before adding the
-    # new one, otherwise the old UDP port stays open forever - the only othe
+    # new one, otherwise the old UDP port stays open forever - the only other
     # ufw delete lives in uninstall and reads the already rewritten config
     # (Issue #175). SSH limit rules are deliberately left alone: auto-removing
     # an SSH rule on a misdetected port would cut off access to the server.
@@ -2651,9 +2651,9 @@ setup_fail2ban() {
     log "Configuring Fail2Ban..."
     if ! command -v fail2ban-client &>/dev/null; then
         install_packages fail2ban
-        # Marker: the fail2ban package was installed by our installer (rathe
+        # Marker: the fail2ban package was installed by our installer (rather
         # than being present before it). step_uninstall purges fail2ban only
-        # when the marker exists, so it never wipes SSH protection the use
+        # when the marker exists, so it never wipes SSH protection the user
         # had set up beforehand (symmetric to .ufw_enabled_by_installer).
         if command -v fail2ban-client &>/dev/null; then
             touch "$AWG_DIR/.fail2ban_installed_by_installer" 2>/dev/null || \
@@ -2968,7 +2968,7 @@ step_uninstall() {
         # If a user still has a jail.local from very old installer versions,
         # leave it for them to deal with.
         rm -f /etc/fail2ban/jail.d/amneziawg.conf 2>/dev/null
-        # If fail2ban was not purged (it predates us) - restart it without ou
+        # If fail2ban was not purged (it predates us) - restart it without our
         # jail: it was stopped above (systemctl stop fail2ban).
         if command -v fail2ban-client &>/dev/null && [[ ! -f "$AWG_DIR/.fail2ban_installed_by_installer" ]]; then
             systemctl restart fail2ban 2>/dev/null || log_warn "Failed to restart fail2ban after removing our jail."
@@ -2977,7 +2977,7 @@ step_uninstall() {
     log "Removing DKMS..."
     rm -rf /var/lib/dkms/amneziawg* || log_warn "DKMS removal error."
     log "Restoring sysctl..."
-    # Only the exact lines legacy versions of our installer wrote (=1 fo
+    # Only the exact lines legacy versions of our installer wrote (=1 for
     # all/default/lo). Previously ANY line containing disable_ipv6 was removed -
     # including lines added by the user themselves (e.g. an =0 override).
     if grep -qE '^net\.ipv6\.conf\.(all|default|lo)\.disable_ipv6[[:space:]]*=[[:space:]]*1[[:space:]]*$' /etc/sysctl.conf 2>/dev/null; then
@@ -3037,7 +3037,7 @@ initialize_setup() {
     log "Log file: $LOG_FILE"
 
     check_os_version
-    check_containe
+    check_container
     check_kernel_version
     check_free_space
 
@@ -3094,7 +3094,7 @@ initialize_setup() {
         CLIENT_DNS_1=${CLIENT_DNS_1:-1.1.1.1}
         CLIENT_DNS_2=${CLIENT_DNS_2:-1.0.0.1}
         AWG_MTU=${AWG_MTU:-}
-        # CLIENT_ISOLATION from the config: strictly 0|1 (the whitelist parse
+        # CLIENT_ISOLATION from the config: strictly 0|1 (the whitelist parser
         # does not check values, and configs get edited by hand). Otherwise the
         # arithmetic context [[ "on" -eq 1 ]] dereferences the string as an
         # empty variable (=0) and silently INVERTS the security setting: wrote
@@ -3186,7 +3186,7 @@ initialize_setup() {
     validate_port "$AWG_PORT"
     validate_subnet "$AWG_TUNNEL_SUBNET"
     # AWG_ENDPOINT may have come from CONFIG_FILE via safe_load_config (no CLI override).
-    # If the value is present and invalid — log_warn + reset to "" so the installe
+    # If the value is present and invalid — log_warn + reset to "" so the installer
     # falls back to auto-detect via get_server_public_ip (audit).
     if [[ -n "$AWG_ENDPOINT" ]] && ! validate_endpoint "$AWG_ENDPOINT"; then
         log_warn "AWG_ENDPOINT='$AWG_ENDPOINT' from $CONFIG_FILE is invalid, falling back to auto-detect."
@@ -3200,7 +3200,7 @@ initialize_setup() {
         else
             log "Requesting settings from user (first run)."
         fi
-        # Interactive input: a typo does not kill the install (the validato
+        # Interactive input: a typo does not kill the install (the validator
         # runs in a subshell -> die prints the error but only terminates the
         # subshell, and the prompt repeats). The final validate_* calls
         # outside the loop stay authoritative for CLI/config values (die is
@@ -3225,7 +3225,7 @@ initialize_setup() {
         validate_subnet "$AWG_TUNNEL_SUBNET"
         # Always re-ask these on first run / reconfigure (saved values are defaults).
         if [[ "$CLI_DISABLE_IPV6" == "default" ]]; then configure_ipv6; fi
-        configure_bb
+        configure_bbr
         if [[ "$CLI_ROUTING_MODE" == "default" ]]; then configure_routing_mode; fi
         configure_client_dns
         configure_mtu
@@ -3238,7 +3238,7 @@ initialize_setup() {
         fi
         # Resume unfinished install: offer BBR only if not active yet / CLI override.
         if [[ -n "${CLI_BBR:-}" ]] || ! bbr_is_enabled; then
-            configure_bb
+            configure_bbr
         fi
         if [[ -n "${CLI_DNS:-}" || -z "${CLIENT_DNS_1:-}" ]]; then configure_client_dns; fi
         if [[ -n "${CLI_MTU:-}" || -z "${AWG_MTU:-}" ]]; then configure_mtu; fi
@@ -3284,7 +3284,7 @@ initialize_setup() {
     if [[ -z "${AWG_Jc:-}" ]] || [[ -n "${CLI_PRESET:-}" ]] || [[ -n "${CLI_JC:-}" ]] \
         || [[ -n "${CLI_JMIN:-}" ]] || [[ -n "${CLI_JMAX:-}" ]]; then
         # generate_awg_params regenerates the WHOLE set (S1-S4, H1-H4, I1),
-        # not just the requested parameter: on a reinstall over a live serve
+        # not just the requested parameter: on a reinstall over a live server
         # every issued client config still holds the old H1-H4 and will stop
         # connecting. Warn loudly.
         if [[ "$config_exists" -eq 1 && -n "${AWG_Jc:-}" ]]; then
@@ -3318,7 +3318,7 @@ initialize_setup() {
     log "Saving settings to $CONFIG_FILE..."
     # temp in the target config's directory -> mv = atomic rename on the same
     # filesystem (not a cross-fs copy+unlink when /tmp is mounted as tmpfs).
-    local temp_conf cfg_di
+    local temp_conf cfg_dir
     cfg_dir="$(dirname "$CONFIG_FILE")"
     mkdir -p "$cfg_dir" 2>/dev/null
     temp_conf=$(mktemp -p "$cfg_dir") || die "mktemp error."
@@ -3664,7 +3664,7 @@ step2_install_amnezia() {
     _APT_UPDATED=0  # Reset: new sources will be added in this step
 
     # --ppa-amnezia-tolerant is REQUIRED already here: if a PPA file with a
-    # broken suite is left on disk (404 Release; e.g. questing from an olde
+    # broken suite is left on disk (404 Release; e.g. questing from an older
     # version or after an in-place upgrade), a strict update died BEFORE the
     # repair blocks below ever ran, so the repair never fired (live repro on
     # Debian 12, v5.16.0 cycle). Base repository errors remain fail-closed;
@@ -3776,7 +3776,7 @@ step2_install_amnezia() {
     else
         mkdir -p "$keyring_dir"
         log "Importing Amnezia PPA GPG key..."
-        # Atomic: pipe into temp, then mv — a half-written keyring neve
+        # Atomic: pipe into temp, then mv — a half-written keyring never
         # lives on the target path, even if curl/gpg die mid-way.
         local _kf_tmp
         _kf_tmp=$(mktemp -p "$keyring_dir" ".amnezia-ppa.gpg.tmp.XXXXXX") \
@@ -3797,7 +3797,7 @@ step2_install_amnezia() {
             die "Amnezia PPA GPG key import error."
         fi
         # Verify the downloaded key fingerprint against the expected one (pin).
-        local _got_fp
+        local _got_fpr
         _got_fpr=$(gpg --batch --no-tty --show-keys --with-colons "$_kf_tmp" 2>/dev/null \
             | awk -F: '/^fpr:/{print $10; exit}')
         if [[ "$_got_fpr" != "$_ppa_key_fpr" ]]; then
@@ -3831,7 +3831,7 @@ PPASRC
     #     below will retry (issue #68: ppa.launchpadcontent.net briefly down).
     #   - Any other non-source error (DNS / GPG mismatch / dpkg lock on the
     #     base mirror) → fail fast. Continuing on a stale apt-cache is unsafe —
-    #     the next apt-get install would fail with a less actionable erro
+    #     the next apt-get install would fail with a less actionable error
     #     (PR #69 review finding).
     if ! apt_update_tolerant --ppa-amnezia-tolerant; then
         log_error "apt-get update failed with a hard error — not a PPA outage (issue #68)."
@@ -3909,7 +3909,7 @@ PPASRC
     # system may still carry kernel headers from 24.04 (6.8.x) compiled with
     # gcc-13. 25.10 ships gcc-15 by default → dkms autoinstall in the
     # amneziawg-dkms postinst fails when building against stale kernels, and
-    # dpkg leaves amneziawg* unconfigured. If we detect kernel headers othe
+    # dpkg leaves amneziawg* unconfigured. If we detect kernel headers other
     # than the running one, install gcc-13 ahead of time (available in
     # questing/universe and 26.04 archive) so autoinstall succeeds for every
     # kernel.
@@ -4268,7 +4268,7 @@ step3_check_module() {
         log "  $line"
     done
 
-    local cv k
+    local cv kr
     cv=$(modinfo amneziawg 2>/dev/null | awk '/^vermagic:/{print $2}')
     if [[ -z "$cv" ]]; then
         die "Failed to read amneziawg vermagic. Check: modprobe amneziawg && modinfo amneziawg"
@@ -4282,7 +4282,7 @@ step3_check_module() {
 
     # Check awg version
     if command -v awg &>/dev/null; then
-        local awg_ve
+        local awg_ver
         awg_ver=$(awg --version 2>/dev/null || echo "unknown")
         log "awg version: $awg_ver"
     else
@@ -4344,7 +4344,7 @@ _verify_sha256_required() {
 
 _secure_download_strict() {
     local url="$1" target="$2" expected_sha256="$3" label="$4"
-    local tmp target_di
+    local tmp target_dir
     target_dir=$(dirname "$target")
     mkdir -p "$target_dir" || die "Cannot create $target_dir"
     tmp=$(mktemp -p "$target_dir" ".${label//\//_}.tmp.XXXXXX") \
@@ -4372,7 +4372,7 @@ _secure_download_strict() {
 # If any step fails, temp is removed and target is untouched.
 _secure_download() {
     local url="$1" target="$2" expected_sha256="$3" label="$4"
-    local tmp target_di
+    local tmp target_dir
     target_dir=$(dirname "$target")
     tmp=$(mktemp -p "$target_dir" ".${label//\//_}.tmp.XXXXXX") \
         || die "Failed to create temp file for $label"
@@ -4571,7 +4571,7 @@ step_install_xray() {
     log "### XRAY INSTALL (VLESS + REALITY Vision/XHTTP/gRPC + optional CDN) ###"
     mkdir -p "$XRAY_DIR" "$XRAY_CLIENTS_DIR" || die "Cannot create $XRAY_DIR"
     chmod 700 "$XRAY_DIR" "$XRAY_CLIENTS_DIR"
-    xray_seed_scripts_from_installer_di
+    xray_seed_scripts_from_installer_dir
     ensure_xray_scripts
     # shellcheck source=/dev/null
     source "$XRAY_COMMON_SCRIPT_PATH"
@@ -5042,7 +5042,7 @@ step_install_hy2() {
     log "### HYSTERIA2 INSTALL ###"
     mkdir -p "$HY2_DIR" "$HY2_CLIENTS_DIR" || die "Cannot create $HY2_DIR"
     chmod 700 "$HY2_DIR" "$HY2_CLIENTS_DIR"
-    hy2_seed_scripts_from_installer_di
+    hy2_seed_scripts_from_installer_dir
     ensure_hy2_scripts
     # shellcheck source=/dev/null
     source "$HY2_COMMON_SCRIPT_PATH"
@@ -5759,7 +5759,7 @@ should_open_manage_menu() {
 }
 
 # First run on a clean server: ask which stack(s) to install instead of
-# silently defaulting to AmneziaWG. Skipped for non-interactive runs, fo
+# silently defaulting to AmneziaWG. Skipped for non-interactive runs, for
 # --force/--yes, and when an interrupted install is being resumed (the
 # state file pins the flow to AmneziaWG).
 should_prompt_stack() {
