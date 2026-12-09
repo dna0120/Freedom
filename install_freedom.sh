@@ -19,7 +19,7 @@ fi
 set -o pipefail
 SCRIPT_VERSION="6.8.0"
 # Freedom's own release counter; SCRIPT_VERSION tracks the AmneziaWG upstream.
-FREEDOM_VERSION="1.3.43"
+FREEDOM_VERSION="1.3.44"
 UPSTREAM_AWG_PIN="v6.8.0"
 UPSTREAM_AWG_REPO="bivlked/amneziawg-installer"
 
@@ -587,6 +587,7 @@ ui_text() {
                 menu_hy2_revoke) echo "18) Thu hồi client Hysteria2" ;;
                 menu_hy2_status) echo "19) Trạng thái Hysteria2" ;;
                 menu_hy2_singbox) echo "Xuất cấu hình sing-box (Hysteria2)" ;;
+                menu_hy2_bandwidth) echo "Chỉnh băng thông Hysteria2" ;;
                 menu_hy2_uninstall) echo "20) Gỡ Hysteria2" ;;
                 menu_hy2_reconfigure) echo "21) Cấu hình lại Hysteria2" ;;
                 menu_updates) echo "22) Kiểm tra / cập nhật" ;;
@@ -700,6 +701,7 @@ ui_text() {
                 menu_hy2_revoke) echo "18) Revoke Hysteria2 client" ;;
                 menu_hy2_status) echo "19) Show Hysteria2 status" ;;
                 menu_hy2_singbox) echo "Export sing-box config (Hysteria2)" ;;
+                menu_hy2_bandwidth) echo "Set Hysteria2 bandwidth cap" ;;
                 menu_hy2_uninstall) echo "20) Uninstall Hysteria2" ;;
                 menu_hy2_reconfigure) echo "21) Reconfigure Hysteria2" ;;
                 menu_updates) echo "22) Check / apply updates" ;;
@@ -5335,6 +5337,45 @@ menu_hy2_export_singbox() {
     fi
 }
 
+menu_hy2_bandwidth() {
+    if ! hy2_stack_ready; then
+        echo "$(ui_text hy2_not_installed)"
+        return 0
+    fi
+    ensure_hy2_scripts
+    # shellcheck source=/dev/null
+    source "$HY2_COMMON_SCRIPT_PATH"
+    hy2_load_config || { log_error "Cannot load $HY2_CONFIG_FILE"; return 1; }
+    local cur_dl="${HY2_SERVER_UP_MBPS:-0}" cur_ul="${HY2_SERVER_DOWN_MBPS:-0}"
+    local dl_label="unlimited" ul_label="unlimited"
+    [[ "$cur_dl" =~ ^[1-9][0-9]*$ ]] && dl_label="${cur_dl} Mbps"
+    [[ "$cur_ul" =~ ^[1-9][0-9]*$ ]] && ul_label="${cur_ul} Mbps"
+    echo ""
+    echo "Current Hysteria2 cap: client DL=${dl_label}, client UL=${ul_label} (server up=${cur_dl}, down=${cur_ul})"
+    local in_dl="" in_ul=""
+    read -rp "$(ui_text hy2_bw_down_prompt) [${cur_dl}]: " in_dl < /dev/tty || in_dl=""
+    in_dl="${in_dl//[[:space:]]/}"
+    read -rp "$(ui_text hy2_bw_up_prompt) [${cur_ul}]: " in_ul < /dev/tty || in_ul=""
+    in_ul="${in_ul//[[:space:]]/}"
+    if [[ -n "$in_dl" ]] && ! [[ "$in_dl" =~ ^[0-9]+$ ]]; then
+        log_error "Invalid client download cap (Mbps, 0=unlimited): $in_dl"
+        return 1
+    fi
+    if [[ -n "$in_ul" ]] && ! [[ "$in_ul" =~ ^[0-9]+$ ]]; then
+        log_error "Invalid client upload cap (Mbps, 0=unlimited): $in_ul"
+        return 1
+    fi
+    if [[ -z "$in_dl" && -z "$in_ul" ]]; then
+        log "Bandwidth cap unchanged."
+        return 0
+    fi
+    local -a bw_args=()
+    [[ -n "$in_dl" ]] && bw_args+=("--down=$((10#$in_dl))")
+    [[ -n "$in_ul" ]] && bw_args+=("--up=$((10#$in_ul))")
+    echo ""
+    run_manage_hy2 bandwidth "${bw_args[@]}" || true
+}
+
 # ==============================================================================
 # STEP 6: Config generation (native, without awgcfg.py)
 # ==============================================================================
@@ -5711,6 +5752,7 @@ manageMenu() {
         _add_menu_item "$(_dynamic_label menu_hy2_revoke)" hy2_revoke
         _add_menu_item "$(_dynamic_label menu_hy2_status)" hy2_status
         _add_menu_item "$(ui_text menu_hy2_singbox)" hy2_singbox
+        _add_menu_item "$(ui_text menu_hy2_bandwidth)" hy2_bandwidth
         _add_menu_item "$(_dynamic_label menu_hy2_reconfigure)" hy2_reconfigure
         _add_menu_item "$(_dynamic_label menu_hy2_uninstall)" hy2_uninstall
     else
@@ -5755,6 +5797,7 @@ manageMenu() {
     hy2_revoke) menu_hy2_revoke_client ;;
     hy2_status) menu_hy2_show_status ;;
     hy2_singbox) menu_hy2_export_singbox ;;
+    hy2_bandwidth) menu_hy2_bandwidth ;;
     hy2_uninstall) step_uninstall_hy2 ;;
     hy2_reconfigure) step_reconfigure_hy2 ;;
     install_awg)
