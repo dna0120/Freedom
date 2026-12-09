@@ -7,11 +7,11 @@ fi
 # ==============================================================================
 # Hysteria2 peer management
 # Author: @dna0120
-# Version: 5.23.0
+# Version: 5.24.0
 # Repository: https://github.com/dna0120/Freedom
 # ==============================================================================
 
-SCRIPT_VERSION="5.23.0"
+SCRIPT_VERSION="5.24.0"
 set -o pipefail
 HY2_DIR="/root/hysteria"
 HY2_CONFIG_FILE="$HY2_DIR/hy2setup_cfg.init"
@@ -79,12 +79,14 @@ Commands:
   list             List clients
   remove <name>    Revoke a client
   singbox <name|--all>  Export sing-box JSON config
+  bandwidth [--down=<client-dl-mbps>] [--up=<client-ul-mbps>]
+                   Set server Brutal cap (0=unlimited; immediate, no client re-import)
   status|check     Show Hysteria2 status
   reconfigure      Re-apply server config
 
 Options:
-  --up=<mbps>      sing-box Brutal upload Mbps (default: 30)
-  --down=<mbps>    sing-box Brutal download Mbps (default: 80)
+  --up=<mbps>      Client upload / sing-box Brutal upload Mbps
+  --down=<mbps>    Client download / sing-box Brutal download Mbps
   --mtu=<bytes>    sing-box TUN MTU 1280-1500 (default: 1350)
   --all            Export sing-box config for all clients
   -y, --yes        Skip confirmations
@@ -94,7 +96,7 @@ EOF
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        add|list|remove|singbox|status|check|reconfigure)
+        add|list|remove|singbox|bandwidth|status|check|reconfigure)
             COMMAND="$1" ;;
         --up=*) SB_UP="${1#*=}" ;;
         --down=*) SB_DOWN="${1#*=}" ;;
@@ -181,8 +183,8 @@ case "$COMMAND" in
         ;;
     singbox)
         hy2_load_config || die "Hysteria2 is not configured"
-        up_val="${SB_UP:-${HY2_SINGBOX_UP_MBPS:-30}}"
-        down_val="${SB_DOWN:-${HY2_SINGBOX_DOWN_MBPS:-80}}"
+        up_val="${SB_UP:-$(hy2_default_singbox_up)}"
+        down_val="${SB_DOWN:-$(hy2_default_singbox_down)}"
         mtu_val="${SB_MTU:-${HY2_SINGBOX_MTU:-1350}}"
         if [[ "$SB_ALL" -eq 1 || "$CLIENT_NAME" == "all" ]]; then
             count=0
@@ -202,6 +204,20 @@ case "$COMMAND" in
                 || die "Failed to export sing-box config for '$CLIENT_NAME'"
             echo "sing-box: $out_path"
         fi
+        ;;
+    bandwidth)
+        if [[ -z "$SB_UP" && -z "$SB_DOWN" ]]; then
+            die "Usage: manage_hysteria.sh bandwidth [--down=<client-dl-mbps>] [--up=<client-ul-mbps>] (0=unlimited)"
+        fi
+        mkdir -p "$HY2_CLIENTS_DIR"
+        exec 9>"$HY2_DIR/.hy2_config.lock"
+        flock -w 60 9 || die "Could not lock $HY2_DIR/.hy2_config.lock"
+        hy2_set_bandwidth "$SB_UP" "$SB_DOWN" || die "Failed to apply bandwidth settings"
+        flock -u 9
+        dl_msg="unlimited"; ul_msg="unlimited"
+        [[ "${HY2_SERVER_UP_MBPS:-0}" =~ ^[1-9][0-9]*$ ]] && dl_msg="${HY2_SERVER_UP_MBPS} Mbps"
+        [[ "${HY2_SERVER_DOWN_MBPS:-0}" =~ ^[1-9][0-9]*$ ]] && ul_msg="${HY2_SERVER_DOWN_MBPS} Mbps"
+        log "Hysteria2 bandwidth cap applied: client DL=${dl_msg} / client UL=${ul_msg} (server up=${HY2_SERVER_UP_MBPS:-0}, down=${HY2_SERVER_DOWN_MBPS:-0})."
         ;;
     status|check)
         hy2_status

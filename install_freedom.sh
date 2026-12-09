@@ -19,7 +19,7 @@ fi
 set -o pipefail
 SCRIPT_VERSION="6.8.0"
 # Freedom's own release counter; SCRIPT_VERSION tracks the AmneziaWG upstream.
-FREEDOM_VERSION="1.3.42"
+FREEDOM_VERSION="1.3.43"
 UPSTREAM_AWG_PIN="v6.8.0"
 UPSTREAM_AWG_REPO="bivlked/amneziawg-installer"
 
@@ -66,8 +66,8 @@ COMMON_SCRIPT_SHA256="c3104bcaa57fc03169dae4ff7faf5eac18297c31ee0f4f288938c6a482
 MANAGE_SCRIPT_SHA256="c8ebc06e687fc8113afad33c6108adc2a22ce55e6d7ad7d19fb50c6edc5bbd1e"
 XRAY_COMMON_SCRIPT_SHA256="b1b37313a2ab3ef79fd4c2e6abd39a5e9ef2dab1b0567a8f2367c3e5fc663f2b"
 XRAY_MANAGE_SCRIPT_SHA256="59c93d5722a915d73459d19f5affb69ea805054f1dcf15358b8ff0b62eac923a"
-HY2_COMMON_SCRIPT_SHA256="c30b860ba67af0ef9d68c86d0b75c8e3aa8306415fb583932cc9956ed409475e"
-HY2_MANAGE_SCRIPT_SHA256="04e18c23b6c0199313a4754b6a1273bb5513c1f41e245f1f502ca7a8026a5784"
+HY2_COMMON_SCRIPT_SHA256="902403394fd7d42d78fc52dbbf361eb9795a0a098d0d5b1d54b3c1a24fa3b77b"
+HY2_MANAGE_SCRIPT_SHA256="077c76da7ba906253fd4db6a62a295d6fc1da94d934699caebdf6f3b53803114"
 
 # CLI flags
 UNINSTALL=0; HELP=0; HELP_EXIT_RC=0; DIAGNOSTIC=0; VERBOSE=0; NO_COLOR=0; AUTO_YES=0; NO_TWEAKS=0; NO_CPS=0
@@ -610,6 +610,8 @@ ui_text() {
                 hy2_not_installed) echo "Hysteria2 chưa được cài. Chọn mục 15 trước." ;;
                 hy2_domain_prompt) echo "Domain cho Hysteria2 (Enter = self-signed)" ;;
                 hy2_obfs_prompt) echo "Bật Salamander OBFS? [Y/n]: " ;;
+                hy2_bw_down_prompt) echo "Giới hạn download client / server UP Mbps (0 = không giới hạn)" ;;
+                hy2_bw_up_prompt) echo "Giới hạn upload client / server DOWN Mbps (0 = không giới hạn)" ;;
                 first_client_prompt) echo "Bây giờ bạn có thể tạo cấu hình client đầu tiên." ;;
                 add_more_hint) echo "Muốn thêm client nữa thì chỉ cần chạy lại script này!" ;;
                 client_cfg_title) echo "Cấu hình client" ;;
@@ -721,6 +723,8 @@ ui_text() {
                 hy2_not_installed) echo "Hysteria2 is not installed. Choose option 15 first." ;;
                 hy2_domain_prompt) echo "Domain for Hysteria2 (Enter = self-signed)" ;;
                 hy2_obfs_prompt) echo "Enable Salamander OBFS? [Y/n]: " ;;
+                hy2_bw_down_prompt) echo "Max client download / server UP Mbps (0 = unlimited)" ;;
+                hy2_bw_up_prompt) echo "Max client upload / server DOWN Mbps (0 = unlimited)" ;;
                 first_client_prompt) echo "You can now generate a client configuration." ;;
                 add_more_hint) echo "If you want to add more clients, simply run this script again!" ;;
                 client_cfg_title) echo "Client configuration" ;;
@@ -5129,7 +5133,7 @@ step_reconfigure_hy2() {
     # shellcheck source=/dev/null
     source "$HY2_COMMON_SCRIPT_PATH"
     hy2_load_config || die "Cannot load $HY2_CONFIG_FILE"
-    local input_port="" input_domain=""
+    local input_port="" input_domain="" input_bw_down="" input_bw_up=""
     echo ""
     log "Reconfigure Hysteria2 (Enter = keep current value)."
     if [[ "${AUTO_YES:-0}" -eq 0 ]]; then
@@ -5138,6 +5142,24 @@ step_reconfigure_hy2() {
         read -rp "$(ui_text hy2_domain_prompt) [${HY2_DOMAIN:-none}]: " input_domain < /dev/tty
         if [[ -n "$input_domain" ]]; then
             hy2_issue_acme_or_self "$input_domain" || die "TLS setup failed"
+        fi
+        read -rp "$(ui_text hy2_bw_down_prompt) [${HY2_SERVER_UP_MBPS:-0}]: " input_bw_down < /dev/tty
+        input_bw_down="${input_bw_down//[[:space:]]/}"
+        if [[ -n "$input_bw_down" ]]; then
+            if [[ "$input_bw_down" =~ ^[0-9]+$ ]]; then
+                HY2_SERVER_UP_MBPS=$((10#$input_bw_down))
+            else
+                log_warn "Invalid download cap '$input_bw_down'; keeping ${HY2_SERVER_UP_MBPS:-0}."
+            fi
+        fi
+        read -rp "$(ui_text hy2_bw_up_prompt) [${HY2_SERVER_DOWN_MBPS:-0}]: " input_bw_up < /dev/tty
+        input_bw_up="${input_bw_up//[[:space:]]/}"
+        if [[ -n "$input_bw_up" ]]; then
+            if [[ "$input_bw_up" =~ ^[0-9]+$ ]]; then
+                HY2_SERVER_DOWN_MBPS=$((10#$input_bw_up))
+            else
+                log_warn "Invalid upload cap '$input_bw_up'; keeping ${HY2_SERVER_DOWN_MBPS:-0}."
+            fi
         fi
     fi
     hy2_save_config || die "Failed to save Hysteria2 config"
@@ -5246,7 +5268,12 @@ menu_hy2_export_singbox() {
         return 0
     fi
     ensure_hy2_scripts
-    local f cname count=0 pick="" up_in="" down_in="" mtu_in=""
+    # shellcheck source=/dev/null
+    source "$HY2_COMMON_SCRIPT_PATH"
+    hy2_load_config 2>/dev/null || true
+    local f cname count=0 pick="" up_in="" down_in="" mtu_in="" def_up="" def_down=""
+    def_up="$(hy2_default_singbox_up)"
+    def_down="$(hy2_default_singbox_down)"
     local -a names=()
     shopt -s nullglob
     for f in "$HY2_CLIENTS_DIR"/*.meta; do
@@ -5266,24 +5293,31 @@ menu_hy2_export_singbox() {
     for i in "${!names[@]}"; do
         printf '%s) %s\n' "$((i+1))" "${names[$i]}"
     done
-    local _sel_prompt
+    local _sel_prompt up_prompt down_prompt
     printf -v _sel_prompt "$(ui_text select_zero_n)" "$count"
     until [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 0 && pick <= count )); do
         read -rp "$_sel_prompt" pick < /dev/tty || return 0
     done
-    read -rp "$(ui_text singbox_up_prompt)" up_in < /dev/tty || up_in=""
-    up_in="${up_in//[[:space:]]/}"
-    [[ -z "$up_in" ]] && up_in="30"
-    if ! [[ "$up_in" =~ ^[1-9][0-9]*$ ]]; then
-        log_warn "Invalid upload Mbps '$up_in'; using 30."
-        up_in="30"
+    if [[ "${UI_LANG:-en}" == "vi" ]]; then
+        up_prompt="Upload Brutal Mbps [${def_up}]: "
+        down_prompt="Download Brutal Mbps [${def_down}]: "
+    else
+        up_prompt="Brutal Upload Mbps [${def_up}]: "
+        down_prompt="Brutal Download Mbps [${def_down}]: "
     fi
-    read -rp "$(ui_text singbox_down_prompt)" down_in < /dev/tty || down_in=""
+    read -rp "$up_prompt" up_in < /dev/tty || up_in=""
+    up_in="${up_in//[[:space:]]/}"
+    [[ -z "$up_in" ]] && up_in="$def_up"
+    if ! [[ "$up_in" =~ ^[1-9][0-9]*$ ]]; then
+        log_warn "Invalid upload Mbps '$up_in'; using ${def_up}."
+        up_in="$def_up"
+    fi
+    read -rp "$down_prompt" down_in < /dev/tty || down_in=""
     down_in="${down_in//[[:space:]]/}"
-    [[ -z "$down_in" ]] && down_in="80"
+    [[ -z "$down_in" ]] && down_in="$def_down"
     if ! [[ "$down_in" =~ ^[1-9][0-9]*$ ]]; then
-        log_warn "Invalid download Mbps '$down_in'; using 80."
-        down_in="80"
+        log_warn "Invalid download Mbps '$down_in'; using ${def_down}."
+        down_in="$def_down"
     fi
     read -rp "$(ui_text singbox_mtu_prompt)" mtu_in < /dev/tty || mtu_in=""
     mtu_in="${mtu_in//[[:space:]]/}"

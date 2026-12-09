@@ -3,8 +3,8 @@
 # ==============================================================================
 # Shared function library for Hysteria2 (QUIC/UDP + optional Salamander OBFS)
 # Author: @dna0120
-# Version: 5.23.1
-# Date: 2026-12-03
+# Version: 5.24.0
+# Date: 2026-12-09
 # Repository: https://github.com/dna0120/Freedom
 # ==============================================================================
 
@@ -15,10 +15,10 @@ HY2_SERVER_YAML="${HY2_SERVER_YAML:-/etc/hysteria/config.yaml}"
 HY2_BIN="${HY2_BIN:-/usr/local/bin/hysteria}"
 HY2_CERT_DIR="${HY2_CERT_DIR:-$HY2_DIR/certs}"
 HY2_STATS_PORT="${HY2_STATS_PORT:-9999}"
-HY2_SINGBOX_UP_MBPS="${HY2_SINGBOX_UP_MBPS:-30}"
-HY2_SINGBOX_DOWN_MBPS="${HY2_SINGBOX_DOWN_MBPS:-80}"
+HY2_SINGBOX_UP_MBPS="${HY2_SINGBOX_UP_MBPS:-}"
+HY2_SINGBOX_DOWN_MBPS="${HY2_SINGBOX_DOWN_MBPS:-}"
 HY2_SINGBOX_MTU="${HY2_SINGBOX_MTU:-1350}"
-HY2_COMMON_VERSION="5.23.1"
+HY2_COMMON_VERSION="5.24.0"
 
 _HY2_TEMP_FILES=()
 _HY2_TEMP_REGISTRY="${HY2_DIR}/.hy2_temp_registry.$$"
@@ -281,6 +281,8 @@ export HY2_OBFS='${HY2_OBFS:-}'
 export HY2_MASQUERADE='${HY2_MASQUERADE:-https://www.microsoft.com/}'
 export HY2_ENDPOINT='${HY2_ENDPOINT:-}'
 export HY2_ALLOW_PRIVATE=${HY2_ALLOW_PRIVATE:-0}
+export HY2_SERVER_UP_MBPS=${HY2_SERVER_UP_MBPS:-0}
+export HY2_SERVER_DOWN_MBPS=${HY2_SERVER_DOWN_MBPS:-0}
 export HY2_STATS_PORT=${HY2_STATS_PORT:-9999}
 export HY2_STATS_SECRET='${HY2_STATS_SECRET:-}'
 EOF
@@ -296,7 +298,71 @@ hy2_load_config() {
     : "${HY2_TLS_CERT:=}" "${HY2_TLS_KEY:=}" "${HY2_INSECURE:=1}"
     : "${HY2_OBFS:=}" "${HY2_MASQUERADE:=https://www.microsoft.com/}" "${HY2_ENDPOINT:=}"
     : "${HY2_ALLOW_PRIVATE:=0}"
+    : "${HY2_SERVER_UP_MBPS:=0}" "${HY2_SERVER_DOWN_MBPS:=0}"
     : "${HY2_STATS_PORT:=9999}" "${HY2_STATS_SECRET:=}"
+}
+
+hy2_default_singbox_up() {
+    if [[ "${HY2_SINGBOX_UP_MBPS:-}" =~ ^[1-9][0-9]*$ ]]; then
+        printf '%s\n' "$HY2_SINGBOX_UP_MBPS"
+    elif [[ "${HY2_SERVER_DOWN_MBPS:-0}" =~ ^[1-9][0-9]*$ ]]; then
+        printf '%s\n' "$HY2_SERVER_DOWN_MBPS"
+    else
+        printf '30\n'
+    fi
+}
+
+hy2_default_singbox_down() {
+    if [[ "${HY2_SINGBOX_DOWN_MBPS:-}" =~ ^[1-9][0-9]*$ ]]; then
+        printf '%s\n' "$HY2_SINGBOX_DOWN_MBPS"
+    elif [[ "${HY2_SERVER_UP_MBPS:-0}" =~ ^[1-9][0-9]*$ ]]; then
+        printf '%s\n' "$HY2_SERVER_UP_MBPS"
+    else
+        printf '80\n'
+    fi
+}
+
+# In Hysteria2 server config, bandwidth.up caps client download and bandwidth.down
+# caps client upload. Omitted when both are 0 (unlimited).
+hy2_bandwidth_yaml_block() {
+    local sup="${HY2_SERVER_UP_MBPS:-0}" sdown="${HY2_SERVER_DOWN_MBPS:-0}"
+    local has_up=0 has_down=0
+    [[ "$sup" =~ ^[1-9][0-9]*$ ]] && has_up=1
+    [[ "$sdown" =~ ^[1-9][0-9]*$ ]] && has_down=1
+    (( has_up == 0 && has_down == 0 )) && return 0
+    printf '\nbandwidth:\n'
+    [[ "$has_up" -eq 1 ]] && printf '  up: %s mbps\n' "$sup"
+    [[ "$has_down" -eq 1 ]] && printf '  down: %s mbps\n' "$sdown"
+    return 0
+}
+
+hy2_tune_udp_buffers() {
+    local target=16777216 conf="/etc/sysctl.d/99-hysteria2.conf" k cur tmp
+    local desired
+    desired=$(cat <<EOF
+net.core.rmem_max = ${target}
+net.core.wmem_max = ${target}
+EOF
+)
+    if [[ -d /etc/sysctl.d && -w /etc/sysctl.d ]]; then
+        if [[ ! -f "$conf" ]] || [[ "$(cat "$conf" 2>/dev/null || true)" != "$desired" ]]; then
+            tmp="$(hy2_mktemp /etc/sysctl.d)" || true
+            if [[ -n "${tmp:-}" ]]; then
+                printf '%s\n' "$desired" > "$tmp"
+                chmod 644 "$tmp"
+                mv -f "$tmp" "$conf"
+            fi
+        fi
+    fi
+    command -v sysctl >/dev/null 2>&1 || return 0
+    for k in net.core.rmem_max net.core.wmem_max; do
+        cur="$(sysctl -n "$k" 2>/dev/null || echo 0)"
+        [[ "$cur" =~ ^[0-9]+$ ]] || cur=0
+        if (( cur < target )); then
+            sysctl -w "${k}=${target}" >/dev/null 2>&1 || true
+        fi
+    done
+    return 0
 }
 
 hy2_userpass_yaml() {
@@ -333,8 +399,9 @@ obfs:
 OBFS
 )
     fi
-    local acl_block stats_port
+    local acl_block bw_block stats_port
     acl_block="$(hy2_acl_yaml_block)"
+    bw_block="$(hy2_bandwidth_yaml_block)"
     stats_port="${HY2_STATS_PORT:-9999}"
     [[ "$stats_port" =~ ^[1-9][0-9]{0,4}$ ]] && (( stats_port <= 65535 )) || stats_port=9999
     if [[ -z "${HY2_STATS_SECRET:-}" ]]; then
@@ -356,6 +423,7 @@ ${users_block}
 
 ${obfs_block}
 ${acl_block}
+${bw_block}
 
 trafficStats:
   listen: 127.0.0.1:${stats_port}
@@ -374,6 +442,7 @@ EOF
 
 hy2_apply_config() {
     hy2_render_server_config || return 1
+    hy2_tune_udp_buffers || true
     if [[ "${HY2_ALLOW_PRIVATE:-0}" != "1" ]]; then
         log "Hysteria2 ACL: blocking private/loopback/link-local egress (set HY2_ALLOW_PRIVATE=1 to allow LAN)."
     fi
@@ -456,8 +525,8 @@ EOF
 
 hy2_write_singbox_client_file() {
     local name="$1" user="$2" pass="$3"
-    local up_mbps="${4:-${HY2_SINGBOX_UP_MBPS:-30}}"
-    local down_mbps="${5:-${HY2_SINGBOX_DOWN_MBPS:-80}}"
+    local up_mbps="${4:-$(hy2_default_singbox_up)}"
+    local down_mbps="${5:-$(hy2_default_singbox_down)}"
     local mtu="${6:-${HY2_SINGBOX_MTU:-1350}}"
     local host sni insecure_json obfs_block tmp out_file
 
@@ -596,13 +665,15 @@ EOF
 
 hy2_export_singbox() {
     local name="$1"
-    local up_mbps="${2:-${HY2_SINGBOX_UP_MBPS:-30}}"
-    local down_mbps="${3:-${HY2_SINGBOX_DOWN_MBPS:-80}}"
+    local up_mbps="${2:-}"
+    local down_mbps="${3:-}"
     local mtu="${4:-${HY2_SINGBOX_MTU:-1350}}"
     local user pass
     hy2_valid_name "$name" || { log_error "Invalid client name"; return 1; }
     hy2_client_exists "$name" || { log_error "Client '$name' not found"; return 1; }
     hy2_load_config || { log_error "Hysteria2 is not configured"; return 1; }
+    [[ -n "$up_mbps" ]] || up_mbps="$(hy2_default_singbox_up)"
+    [[ -n "$down_mbps" ]] || down_mbps="$(hy2_default_singbox_down)"
     # shellcheck source=/dev/null
     source "$HY2_CLIENTS_DIR/${name}.meta"
     user="${HY2_CLIENT_USER:-$name}"
@@ -610,6 +681,25 @@ hy2_export_singbox() {
     [[ -n "$pass" ]] || { log_error "Missing credentials for client '$name'"; return 1; }
     hy2_write_singbox_client_file "$name" "$user" "$pass" "$up_mbps" "$down_mbps" "$mtu" || return 1
     printf '%s\n' "$HY2_CLIENTS_DIR/${name}-singbox.json"
+}
+
+hy2_set_bandwidth() {
+    local client_up="${1:-}" client_down="${2:-}"
+    if [[ -n "$client_up" && ! "$client_up" =~ ^[0-9]+$ ]]; then
+        log_error "Invalid client upload cap (Mbps, 0=unlimited): $client_up"
+        return 1
+    fi
+    if [[ -n "$client_down" && ! "$client_down" =~ ^[0-9]+$ ]]; then
+        log_error "Invalid client download cap (Mbps, 0=unlimited): $client_down"
+        return 1
+    fi
+    hy2_load_config || { log_error "Hysteria2 is not configured"; return 1; }
+    [[ -n "$client_down" ]] && HY2_SERVER_UP_MBPS=$((10#$client_down))
+    [[ -n "$client_up" ]] && HY2_SERVER_DOWN_MBPS=$((10#$client_up))
+    hy2_save_config || return 1
+    hy2_apply_config || return 1
+    hy2_refresh_client_files >/dev/null || true
+    return 0
 }
 
 hy2_client_exists() {
@@ -937,6 +1027,14 @@ hy2_status() {
         echo "Domain: ${HY2_DOMAIN:-none}"
         echo "Insecure TLS: ${HY2_INSECURE}"
         echo "Salamander OBFS: $( [[ -n ${HY2_OBFS:-} ]] && echo enabled || echo disabled )"
+        if [[ "${HY2_SERVER_UP_MBPS:-0}" =~ ^[1-9][0-9]*$ || "${HY2_SERVER_DOWN_MBPS:-0}" =~ ^[1-9][0-9]*$ ]]; then
+            local dl_disp="unlimited" ul_disp="unlimited"
+            [[ "${HY2_SERVER_UP_MBPS:-0}" =~ ^[1-9][0-9]*$ ]] && dl_disp="${HY2_SERVER_UP_MBPS} Mbps"
+            [[ "${HY2_SERVER_DOWN_MBPS:-0}" =~ ^[1-9][0-9]*$ ]] && ul_disp="${HY2_SERVER_DOWN_MBPS} Mbps"
+            echo "Bandwidth cap: client DL ${dl_disp} / client UL ${ul_disp} (server up/down)"
+        else
+            echo "Bandwidth cap: unlimited"
+        fi
         echo "Masquerade: ${HY2_MASQUERADE}"
         echo "TLS cert: ${HY2_TLS_CERT}"
         if [[ "${HY2_INSECURE:-1}" == "1" ]]; then
